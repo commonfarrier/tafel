@@ -6,7 +6,7 @@ const val = (v) => (Array.isArray(v) ? v.map(val).join("") : v?.[RAW] !== undefi
 export const html = (a, ...v) => raw(a.reduce((o, s, i) => o + s + (i < v.length ? val(v[i]) : ""), ""));
 export const put = (el, h) => { (typeof el === "string" ? $(el) : el).innerHTML = val(h); };
 export const make = (h) => { const t = document.createElement("template"); t.innerHTML = val(h).trim(); return document.importNode(t.content, true).firstElementChild; };
-const I = { left: "M15 5l-7 7 7 7", right: "M9 5l7 7-7 7", x: "M6 6l12 12M18 6L6 18", undo: "M9 7L4 12l5 5M4 12h10a5 5 0 010 10h-2", turn: "M20 12a8 8 0 11-3-6.2M20 4v5h-5", copy: "M9 9h10v10H9zM5 15V5h10", plus: "M12 5v14M5 12h14", bin: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13", camera: "M4 8h4l2-3h4l2 3h4v11H4zM12 17a4 4 0 100-8 4 4 0 000 8z", up: "M12 19V5M6 11l6-6 6 6", full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" };
+const I = { left: "M15 5l-7 7 7 7", right: "M9 5l7 7-7 7", x: "M6 6l12 12M18 6L6 18", undo: "M9 7L4 12l5 5M4 12h10a5 5 0 010 10h-2", turn: "M20 12a8 8 0 11-3-6.2M20 4v5h-5", copy: "M9 9h10v10H9zM5 15V5h10", plus: "M12 5v14M5 12h14", bin: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13", camera: "M4 8h4l2-3h4l2 3h4v11H4zM12 17a4 4 0 100-8 4 4 0 000 8z", up: "M12 19V5M6 11l6-6 6 6", star: "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z", full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" };
 export const icon = (n) => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${I[n]}"/></svg>`);
 export async function api(method, path, body) {
   let r; try { r = await fetch("/api/" + path, { method, headers: body instanceof Blob ? { "content-type": body.type } : body ? { "content-type": "application/json" } : method === "GET" ? {} : { "content-type": "application/json" }, body: body instanceof Blob ? body : method === "GET" ? undefined : JSON.stringify(body ?? {}) }); } catch { throw Object.assign(new Error("No connection. Check the Wi-Fi and try again."), { status: 0 }); }
@@ -32,6 +32,13 @@ export const dayName = (t, tz) => new Intl.DateTimeFormat("en-GB", { weekday: "l
 export const isoDay = (t, tz) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(t);
 export const ago = (s) => { s = Math.max(0, Math.round(s)); return s < 3600 ? `${(s / 60) | 0}:${String(s % 60).padStart(2, "0")}` : `${(s / 3600) | 0}h ${((s % 3600) / 60) | 0}m`; };
 export function openNow(p, t = Date.now()) { const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: p.tz }).format(t)), hm = clock(t, p.tz), h = p.hours[wd], y = p.hours[(wd + 6) % 7]; if (y && y[1] <= y[0] && hm < y[1]) return `Open until ${y[1]}`; if (h && hm >= h[0] && (hm < h[1] || h[1] <= h[0])) return `Open until ${h[1]}`; if (h && hm < h[0]) return `Opens today at ${h[0]}`; for (let i = 1; i < 8; i++) { const n = p.hours[(wd + i) % 7]; if (n) return `Opens ${i === 1 ? "tomorrow" : ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][(wd + i) % 7]} at ${n[0]}`; } return "Closed for now"; }
+
+/* ---- a restaurant can have several rooms; table ids are unique across all of them ---- */
+export const tablesOf = (L) => L.rooms.flatMap((r) => r.tables), roomAt = (L, id) => Math.max(0, L.rooms.findIndex((r) => r.tables.some((t) => t.id === id)));
+/** "4", or "4 (Terrace)" when there is more than one room. */
+export const tableName = (L, id) => { const r = L.rooms[roomAt(L, id)], t = r.tables.find((t) => t.id === id); return !t ? String(id) : L.rooms.length > 1 ? `${t.name} (${r.name})` : t.name; };
+/** A row of buttons under the header for moving between rooms. Hidden while there is nothing to choose. */
+export function roomStrip(host, onPick) { const el = make(html`<nav class="rooms" aria-label="Rooms"></nav>`); let was = ""; host.append(el); el.onclick = (e) => { const b = e.target.closest("button"); if (b) onPick(b.dataset.v); }; return { el, set(list, at) { const k = JSON.stringify([list, at]); if (k === was) return; was = k; el.hidden = !list.length; put(el, list.map((r) => html`<button data-v="${r.v}" class="${r.cls ?? ""}" aria-pressed="${String(r.v) === String(at)}">${r.text}</button>`)); $("[aria-pressed=true]", el)?.scrollIntoView({ inline: "nearest", block: "nearest" }); } }; }
 
 /** Number pins that follow tables in the 3D room. */
 export class Pins {

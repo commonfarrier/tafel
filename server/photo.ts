@@ -1,4 +1,4 @@
-import { Bad, cleanLayout, FLOORS, SHAPES, WALLS } from "./domain";
+import { Bad, cleanRoom, FLOORS, SHAPES, WALLS } from "./domain";
 
 export const canRead = () => !!process.env.ANTHROPIC_API_KEY;
 const obj = (properties: any) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
@@ -29,5 +29,5 @@ export async function readPhoto(bytes: Uint8Array, mime: string) {
   const out: any = await res.json(), text = out.content?.find((b: any) => b.type === "text")?.text;
   let data: any; try { data = JSON.parse(text); } catch { throw new Bad("The photo could not be read. Try a wider, brighter photo.", 502); }
   if (!data.isRestaurant) throw new Bad("That photo doesn't look like the inside of a restaurant. Try one that shows the tables.", 422);
-  return cleanLayout(data);
+  return cleanRoom(data);
 }

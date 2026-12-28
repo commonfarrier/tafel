@@ -6,6 +6,8 @@ Walk through a restaurant in 3D, book a table from the view you like, and order 
 
 There are no passwords. Staff open a private link once per device. Guests scan the code on their table, or tap their table on the site (`/here`). The owner link is printed in the server log at start.
 
+A restaurant has one or more rooms (`layout.rooms`). Table ids are unique across all of them. Waiters can take an order for any table from `/service/:name`; it goes straight to the kitchen. When a bill is marked as paid, the table's screens say thank you and return to the main view.
+
 ## Run
 Needs Bun and Postgres. No packages to install.
 

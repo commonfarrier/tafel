@@ -35,6 +35,11 @@ export async function migrate() {
   create table if not exists leads (id serial primary key, restaurant text not null, name text not null, phone text not null default '', email text not null default '', city text not null default '', source text not null default '', done boolean not null default false, at timestamptz not null default now());
   alter table visits add column if not exists via text not null default 'tablet';
   alter table visits add column if not exists code text not null default '';
+  alter table orders add column if not exists placed_by text not null default '';
+  update restaurants set layout = jsonb_build_object('rooms', jsonb_build_array('{"id": 1, "name": "Main room"}'::jsonb || layout)) where layout->'rooms' is null;
+  alter table photos add column if not exists room_id int not null default 1;
+  alter table photos drop constraint if exists photos_pkey;
+  create unique index if not exists photo_of_room on photos (restaurant_id, room_id);
   update restaurants set profile = profile || '{"walkins": true}'::jsonb where profile->'walkins' is null;
   `);
 }

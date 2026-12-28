@@ -10,9 +10,10 @@ export const WALLS = ["windows", "art", "kitchen", "bar", "plain", "door"] as co
 export const FLOORS = ["herringbone", "planks", "tile", "concrete", "carpet"] as const;
 export const SHAPES = ["round", "square", "rect", "booth"] as const;
 
-export function cleanLayout(l: any) {
+/** One dining room. `seen` holds the table ids already used in the restaurant's other rooms: bookings and orders point at them. */
+export function cleanRoom(l: any, seen = new Set<number>(), id = 1) {
   const room = { w: r2(num(l?.room?.w, 5, 30, 11)), d: r2(num(l?.room?.d, 5, 30, 13)), h: r2(num(l?.room?.h, 2.6, 6, 4)) };
-  const w = l?.walls ?? {}, c = l?.colors ?? {}, seen = new Set<number>();
+  const w = l?.walls ?? {}, c = l?.colors ?? {};
   let next = 1;
   const tables = (Array.isArray(l?.tables) ? l.tables : []).slice(0, 40).map((t: any) => {
     let id = Math.round(num(t?.id, 1, 999, 0)); while (!id || seen.has(id)) id = next++; seen.add(id);
@@ -20,13 +21,21 @@ export function cleanLayout(l: any) {
     return { id, name: str(t?.name, 12) || String(id), x: r2(num(t?.x, -room.w / 2 + m, room.w / 2 - m, 0)), z: r2(num(t?.z, -room.d / 2 + m, room.d / 2 - m, 0)), rot: r2(num(t?.rot, -360, 360, 0)), shape: one(t?.shape, SHAPES, "round"), seats: Math.round(num(t?.seats, 1, 12, 2)) };
   });
   return {
-    room, tables,
+    id, name: str(l?.name, 24) || (id === 1 ? "Main room" : `Room ${id}`), room, tables,
     walls: { left: one(w.left, WALLS, "windows"), right: one(w.right, WALLS, "art"), back: one(w.back, WALLS, "kitchen"), front: one(w.front, WALLS, "door") },
     colors: { wall: hex(c.wall, "#d58a72"), dado: hex(c.dado, "#5a2546"), floor: hex(c.floor, "#8a5535"), chair: hex(c.chair, "#1d7a76"), chair2: hex(c.chair2, "#e0603a"), table: hex(c.table, "#ecd9c9"), accent: hex(c.accent, "#ff8458"), wood: hex(c.wood, "#5a3220") },
     floor: one(l?.floor, FLOORS, "herringbone"), lamps: one(l?.lamps, ["dome", "globe", "none"] as const, "dome"),
     tree: !!l?.tree, plants: Math.round(num(l?.plants, 0, 8, 3)), mood: one(l?.mood, ["day", "sunset", "dusk", "late"] as const, "dusk"),
   };
 }
+/** A restaurant has one or more rooms. Table ids are unique across all of them. */
+export function cleanLayout(l: any) {
+  const seen = new Set<number>(), ids = new Set<number>(), list = Array.isArray(l?.rooms) && l.rooms.length ? l.rooms.slice(0, 8) : [l];
+  return { rooms: list.map((r: any) => { let id = Math.round(num(r?.id, 1, 99, 1)); while (ids.has(id)) id++; ids.add(id); return cleanRoom(r, seen, id); }) };
+}
+export const tablesOf = (l: any): any[] => l.rooms.flatMap((r: any) => r.tables);
+/** "4", or "4 (Terrace)" when the restaurant has more than one room. */
+export const tableName = (l: any, id: number) => { const r = l.rooms.find((r: any) => r.tables.some((t: any) => t.id === id)), t = r?.tables.find((t: any) => t.id === id); return !t ? String(id) : l.rooms.length > 1 ? `${t.name} (${r.name})` : t.name; };
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export function cleanProfile(p: any) {
   const name = str(p?.name, 40); if (!name) throw new Bad("Give the restaurant a name.");

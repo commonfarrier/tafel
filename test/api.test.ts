@@ -14,8 +14,8 @@ test("strangers are kept out", async () => {
 test("owner creates a restaurant, admin sets it up", async () => {
   await enter("owner", process.env.OWNER!); const c = await call("POST", "owner/restaurants", { name: "Test Café" }, "owner"); expect(c.s).toBe(200); slug = c.d.slug;
   expect((await call("GET", "r/" + slug)).s).toBe(404); await enter("admin", c.d.admin);
-  const a = await call("GET", "admin/" + slug, undefined, "admin"); links = a.d.links; expect(a.d.layout.tables.length).toBe(4); expect(Array.isArray(a.d.menu)).toBe(true);
-  const L = a.d.layout; L.tables[0].seats = 6; L.tables[0].x = 999; const p = await call("PUT", "admin/" + slug, { layout: L, live: true, profile: { ...a.d.profile, hours: Array(7).fill(["10:00", "22:00"]) } }, "admin"); expect(p.d.layout.tables[0].x).toBeLessThan(5); menu = p.d.menu; const ids = menu.flatMap((c: any) => c.items.map((d: any) => d.id)); expect(ids.every((i: any) => typeof i === "string")).toBe(true); expect(new Set(ids).size).toBe(ids.length);
+  const a = await call("GET", "admin/" + slug, undefined, "admin"); links = a.d.links; expect(a.d.layout.rooms[0].tables.length).toBe(4); expect(Array.isArray(a.d.menu)).toBe(true);
+  const L = a.d.layout; L.rooms[0].tables[0].seats = 6; L.rooms[0].tables[0].x = 999; const p = await call("PUT", "admin/" + slug, { layout: L, live: true, profile: { ...a.d.profile, hours: Array(7).fill(["10:00", "22:00"]) } }, "admin"); expect(p.d.layout.rooms[0].tables[0].x).toBeLessThan(5); menu = p.d.menu; const ids = menu.flatMap((c: any) => c.items.map((d: any) => d.id)); expect(ids.every((i: any) => typeof i === "string")).toBe(true); expect(new Set(ids).size).toBe(ids.length);
   expect((await call("GET", "admin/marula", undefined, "admin")).s).toBe(401);
 });
 test("two people can't book the same table at once", async () => {
@@ -33,7 +33,7 @@ test("a visit from sitting down to paying", async () => {
   const act = (type: string, id: number, x = {}) => call("POST", "service/" + slug, { type, id, by: "Thandi", ...x }, "staff");
   expect((await act("served", o.id)).s).toBe(409); for (const t of ["ok", "ready", "served", "checked"]) expect((await act(t, o.id)).s).toBe(200); expect((await act("ok", o.id)).s).toBe(409);
   await call("POST", "table/call", { kind: "card" }, "table"); expect((await call("GET", "r/" + slug)).d.now[tid].s).toBe("busy");
-  const L = (await call("GET", "admin/" + slug, undefined, "admin")).d.layout; expect((await call("PUT", "admin/" + slug, { layout: { ...L, tables: L.tables.filter((t: any) => t.id !== tid) } }, "admin")).s).toBe(409);
+  const L = (await call("GET", "admin/" + slug, undefined, "admin")).d.layout; expect((await call("PUT", "admin/" + slug, { layout: { rooms: [{ ...L.rooms[0], tables: L.rooms[0].tables.filter((t: any) => t.id !== tid) }] } }, "admin")).s).toBe(409);
   expect((await act("paid", v.id, { how: "card" })).s).toBe(200); expect((await call("POST", "table/order", { items: { [item.id]: 1 } }, "table")).s).toBe(409); await call("POST", "table/rate", { n: 5 }, "table"); expect((await act("close", v.id)).s).toBe(200);
   const t = await call("GET", "table", undefined, "table"); expect(t.d.visit).toBeNull(); const h = await call("GET", `admin/${slug}/history`, undefined, "admin"); expect(h.d.days[0].sales).toBe(item.price * 2); expect(h.d.top[0].n).toBe(2);
   await Bun.sleep(50); expect(pings.length).toBeGreaterThan(5); ws.close();
@@ -48,6 +48,23 @@ test("walk-ins order from their own phone with no booking", async () => {
   await enter("cara", t.seat); expect((await call("GET", "here", undefined, "cara")).d.visit.id).toBe(v.id); // the printed code joins the same table
   expect((await call("GET", "table", undefined, "cara")).s).toBe(401); expect((await call("GET", "service/" + slug, undefined, "cara")).s).toBe(401);
   await call("POST", "service/" + slug, { type: "close", id: v.id }, "staff"); expect((await call("GET", "here", undefined, "anna")).s).toBe(401); expect((await call("POST", "here/order", { items: { [item.id]: 1 } }, "ben")).s).toBe(401);
+});
+test("a restaurant with several rooms", async () => {
+  const L = (await call("GET", "admin/" + slug, undefined, "admin")).d.layout, R = L.rooms[0], put = (rooms: any[]) => call("PUT", "admin/" + slug, { layout: { rooms } }, "admin");
+  const p = await put([R, { ...R, id: 2, name: "Terrace", tables: [{ id: 50, name: "T1", x: 0, z: 0, seats: 10, shape: "rect" }, { id: R.tables[0].id, name: "clash", x: 2, z: 2, seats: 2 }] }]); expect(p.s).toBe(200); const ids = p.d.layout.rooms.flatMap((r: any) => r.tables.map((t: any) => t.id)); expect(new Set(ids).size).toBe(ids.length); expect(ids).toContain(50);
+  expect(p.d.links.tables.find((t: any) => t.id === 50).name).toBe("T1 (Terrace)"); expect((await call("GET", "r/" + slug)).d.now[50].s).toBe("free");
+  const b = await call("POST", `r/${slug}/book`, { date: day, time: "12:00", party: 9, name: "Big", phone: "0820000000" }); expect(b.d.t).toBe(50); expect((await call("GET", "booking/" + b.d.code)).d.restaurant.table).toBe("T1 (Terrace)");
+  expect((await put([R])).s).toBe(409); await call("POST", `booking/${b.d.code}/cancel`, {}); expect((await put([R])).s).toBe(200);
+});
+test("a waiter orders for a table, and paying ends the visit", async () => {
+  const t = links.tables[3], item = menu[1].items[0], act = (type: string, id: number, x = {}, who = "staff") => call("POST", "service/" + slug, { type, id, by: "Thandi", ...x }, who), svc = async () => (await call("GET", "service/" + slug, undefined, "staff")).d;
+  await call("PUT", "admin/" + slug, { layout: (await call("GET", "admin/marula", undefined, "owner")).d.layout }, "admin"); await enter("dan", (await call("GET", "admin/" + slug, undefined, "admin")).d.links.tables[3].seat);
+  const id = t.id; expect((await act("order", id, { items: {}, cid: "w" })).s).toBe(400); expect((await act("order", id, { items: { [item.id]: 1 } }, "dan")).s).toBe(401); expect((await act("order", 998, { items: { [item.id]: 1 } })).s).toBe(400);
+  for (let i = 0; i < 2; i++) expect((await act("order", id, { items: { [item.id]: 2 }, note: "No salt", cid: "w1" })).s).toBe(200); // sent twice, made once
+  const s = await svc(), v = s.visits.find((v: any) => v.t === id && !v.closed), os = s.orders.filter((o: any) => o.v === v.id); expect(os.length).toBe(1); expect(os[0]).toMatchObject({ s: "cook", okBy: "Thandi", from: "Thandi", total: item.price * 2, note: "No salt" }); expect(v.greeted).toBeGreaterThan(0);
+  expect((await call("GET", "here", undefined, "dan")).d.orders.length).toBe(1); // the guests see it on their phone
+  await act("paid", v.id, { how: "cash" }); expect((await act("order", id, { items: { [item.id]: 1 }, cid: "w2" })).s).toBe(409); expect((await call("GET", "here", undefined, "dan")).d.visit.paidAt).toBeGreaterThan(0); expect((await call("POST", "here/rate", { n: 4 }, "dan")).s).toBe(200);
+  await enter("table", (await call("GET", "admin/" + slug, undefined, "admin")).d.links.tables[3].key); await call("POST", "table/start", {}, "table"); const n = (await call("GET", "table", undefined, "table")).d; expect(n.visit.id).not.toBe(v.id); expect(n.orders.length).toBe(0); // new guests never see the last bill
 });
 test("demo requests reach the owner only", async () => { expect((await call("POST", "lead", { restaurant: "X", name: "Y" })).s).toBe(400); expect((await call("POST", "lead", { restaurant: "Café <b>", name: "Y", phone: "0820000000", source: "tiktok" })).s).toBe(200); expect((await call("GET", "owner/leads")).s).toBe(401); const l = (await call("GET", "owner/leads", undefined, "owner")).d; expect(l[0].source).toBe("tiktok"); await call("POST", "owner/leads", { id: l[0].id, remove: true }, "owner"); });
 test("resetting links cancels the old ones, and cross-site posts are refused", async () => {

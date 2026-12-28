@@ -29,7 +29,18 @@ const KELP = {
     { name: "Sweet", kind: "dessert", items: [I("Lemon tart", "Burnt meringue", 88, "wheat, egg, dairy"), I("Granadilla sorbet", "Three scoops", 72)] },
     { name: "Drinks", items: [I("Sauvignon blanc", "Glass, cool and grassy", 78, "alcohol, sulphites", "white", true), I("Harbour lager", "500 ml draught", 62, "alcohol, wheat", "beer", true), I("Fresh lemonade", "Mint, ice", 48)] } ],
 };
+/** A second room for each demo restaurant. Added once, so removing it in the admin panel sticks. */
+const EXTRA: Record<string, any> = {
+  marula: { id: 2, name: "Wine cellar", room: { w: 8, d: 9, h: 3.2 }, floor: "tile", lamps: "globe", mood: "late", plants: 0, walls: { left: "bar", right: "art", back: "plain", front: "door" },
+    colors: { wall: "#8a5a48", dado: "#3a1c2c", floor: "#a88a74", chair: "#7a2d3a", chair2: "#c98a3e", table: "#d9c2a8", accent: "#ff8458", wood: "#4a2a1c" },
+    tables: [ { id: 11, name: "11", x: 2.4, z: 2.2, rot: 90, seats: 2 }, { id: 12, name: "12", shape: "rect", x: 1.2, z: -0.4, rot: 0, seats: 8 }, { id: 13, name: "13", x: 2.4, z: -3, rot: 90, seats: 2 } ] },
+  "kelp-and-salt": { id: 2, name: "Harbour deck", room: { w: 12, d: 7, h: 3.6 }, floor: "planks", lamps: "globe", mood: "sunset", plants: 6, walls: { left: "windows", right: "windows", back: "windows", front: "door" },
+    colors: { wall: "#e9e2d2", dado: "#2f6f86", floor: "#b99468", chair: "#e9b44c", chair2: "#1f5673", table: "#f4efe6", accent: "#5fc7d6", wood: "#a87848" },
+    tables: [ { id: 21, name: "21", x: -4, z: -1.4, seats: 2 }, { id: 22, name: "22", x: -1.3, z: -1.4, seats: 4 }, { id: 23, name: "23", x: 1.5, z: -1.4, seats: 4 }, { id: 24, name: "24", x: 4.2, z: -1.4, seats: 2 }, { id: 25, name: "25", shape: "rect", x: 2.8, z: 1.4, seats: 6 } ] },
+};
 export async function seed() {
   for (const [slug, r] of [["marula", MARULA], ["kelp-and-salt", KELP]] as const)
     await sql`insert into restaurants (slug, demo, profile, layout, menu) values (${slug}, true, ${cleanProfile(r.profile)}, ${cleanLayout(r.layout)}, ${cleanMenu(r.menu)}) on conflict (slug) do nothing`;
+  if ((await sql`insert into meta (k, v) values ('demo-rooms', '1') on conflict do nothing returning k`).length)
+    for (const slug in EXTRA) { const r = (await sql`select id, layout from restaurants where slug = ${slug} and demo`)[0]; if (r?.layout.rooms.length === 1) await sql`update restaurants set layout = ${cleanLayout({ rooms: [...r.layout.rooms, EXTRA[slug]] })} where id = ${r.id}`; }
 }
