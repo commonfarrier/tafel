@@ -33,7 +33,7 @@ export function cleanProfile(p: any) {
   let tz = str(p?.tz, 40, "Africa/Johannesburg") || "Africa/Johannesburg";
   try { new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { tz = "Africa/Johannesburg"; }
   const hours = Array.from({ length: 7 }, (_, i) => { const h = p?.hours?.[i]; return Array.isArray(h) && HHMM.test(h[0]) && HHMM.test(h[1]) ? [h[0], h[1]] : null; });
-  return { name, line: str(p?.line, 90), about: str(p?.about, 600), address: str(p?.address, 140), phone: str(p?.phone, 30), tz, hours, currency: str(p?.currency, 4, "R") || "R", stay: Math.round(num(p?.stay, 30, 300, 120)), bookings: p?.bookings !== false };
+  return { name, line: str(p?.line, 90), about: str(p?.about, 600), address: str(p?.address, 140), phone: str(p?.phone, 30), tz, hours, currency: str(p?.currency, 4, "R") || "R", stay: Math.round(num(p?.stay, 30, 300, 120)), bookings: p?.bookings !== false, walkins: p?.walkins !== false };
 }
 export const LOOKS = ["loaf", "corn", "soup", "mussels", "steak", "fish", "potjie", "risotto", "malva", "tart", "ice", "white", "red", "spritz", "coffee", "burger", "pizza", "salad", "beer", "plate"] as const;
 const GUESS: [RegExp, (typeof LOOKS)[number]][] = [[/burger/i, "burger"], [/pizza|flatbread/i, "pizza"], [/salad|greens|slaw/i, "salad"], [/beer|lager|ale\b|ipa|cider/i, "beer"], [/soup|broth|curry|ramen/i, "soup"], [/mussel|clam|prawn|shrimp|oyster/i, "mussels"], [/potjie|stew|casserole/i, "potjie"], [/risotto|pasta|noodle|rice|pap\b/i, "risotto"], [/steak|sirloin|fillet|rump|ribeye|lamb|pork|beef|ribs/i, "steak"], [/fish|hake|kingklip|salmon|trout|tuna|calamari/i, "fish"], [/bread|loaf|toast|focaccia/i, "loaf"], [/corn|mielie/i, "corn"], [/ice cream|sorbet|gelato|sundae/i, "ice"], [/pudding|sponge|brownie/i, "malva"], [/tart|cake|pie\b|cheesecake/i, "tart"], [/coffee|cappuccino|flat white|latte|espresso|\btea\b/i, "coffee"], [/pinotage|merlot|shiraz|cabernet|red wine|syrah/i, "red"], [/chenin|sauvignon|chardonnay|white wine|prosecco|bubbly|ros[eé]/i, "white"], [/juice|spritz|cocktail|soda|lemonade|water|gin|cola/i, "spritz"]];
@@ -43,7 +43,7 @@ export function cleanMenu(m: any) {
   return (Array.isArray(m) ? m : []).slice(0, 12).map((c: any) => ({
     name: str(c?.name, 24) || "Section", kind: one(c?.kind, ["food", "drink", "dessert"] as const, /drink|wine|beer|bar|coffee/i.test(c?.name) ? "drink" : /dessert|sweet/i.test(c?.name) ? "dessert" : "food"),
     items: (Array.isArray(c?.items) ? c.items : []).slice(0, 40).map((d: any) => {
-      let id = /^[a-z0-9]{4,12}$/.test(d?.id) && !ids.has(d.id) ? d.id : Math.random().toString(36).slice(2, 10).padEnd(6, "0"); ids.add(id);
+      let id = typeof d?.id === "string" && /^[a-z0-9]{4,12}$/.test(d.id) && !ids.has(d.id) ? d.id : Math.random().toString(36).slice(2, 10).padEnd(6, "0"); ids.add(id);
       const name = str(d?.name, 50) || "Dish";
       return { id, name, text: str(d?.text, 120), price: r2(num(d?.price, 0, 99999, 0)), contains: str(d?.contains, 80), alcohol: !!d?.alcohol, off: !!d?.off, look: one(d?.look, LOOKS, guessLook(name)) };
     }),

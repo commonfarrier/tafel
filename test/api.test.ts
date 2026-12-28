@@ -15,7 +15,7 @@ test("owner creates a restaurant, admin sets it up", async () => {
   await enter("owner", process.env.OWNER!); const c = await call("POST", "owner/restaurants", { name: "Test Café" }, "owner"); expect(c.s).toBe(200); slug = c.d.slug;
   expect((await call("GET", "r/" + slug)).s).toBe(404); await enter("admin", c.d.admin);
   const a = await call("GET", "admin/" + slug, undefined, "admin"); links = a.d.links; expect(a.d.layout.tables.length).toBe(4); expect(Array.isArray(a.d.menu)).toBe(true);
-  const L = a.d.layout; L.tables[0].seats = 6; L.tables[0].x = 999; const p = await call("PUT", "admin/" + slug, { layout: L, live: true, profile: { ...a.d.profile, hours: Array(7).fill(["10:00", "22:00"]) } }, "admin"); expect(p.d.layout.tables[0].x).toBeLessThan(5); menu = p.d.menu;
+  const L = a.d.layout; L.tables[0].seats = 6; L.tables[0].x = 999; const p = await call("PUT", "admin/" + slug, { layout: L, live: true, profile: { ...a.d.profile, hours: Array(7).fill(["10:00", "22:00"]) } }, "admin"); expect(p.d.layout.tables[0].x).toBeLessThan(5); menu = p.d.menu; const ids = menu.flatMap((c: any) => c.items.map((d: any) => d.id)); expect(ids.every((i: any) => typeof i === "string")).toBe(true); expect(new Set(ids).size).toBe(ids.length);
   expect((await call("GET", "admin/marula", undefined, "admin")).s).toBe(401);
 });
 test("two people can't book the same table at once", async () => {
@@ -37,6 +37,17 @@ test("a visit from sitting down to paying", async () => {
   expect((await act("paid", v.id, { how: "card" })).s).toBe(200); expect((await call("POST", "table/order", { items: { [item.id]: 1 } }, "table")).s).toBe(409); await call("POST", "table/rate", { n: 5 }, "table"); expect((await act("close", v.id)).s).toBe(200);
   const t = await call("GET", "table", undefined, "table"); expect(t.d.visit).toBeNull(); const h = await call("GET", `admin/${slug}/history`, undefined, "admin"); expect(h.d.days[0].sales).toBe(item.price * 2); expect(h.d.top[0].n).toBe(2);
   await Bun.sleep(50); expect(pings.length).toBeGreaterThan(5); ws.close();
+});
+test("walk-ins order from their own phone with no booking", async () => {
+  const t = links.tables[2], item = menu[1].items[0], sit = (who: string, b: any) => call("POST", `r/${slug}/here`, b, who).then((r) => { if (r.s === 200) jar[who] = r.sc!.split(";")[0]; return r; });
+  expect((await call("GET", "here")).s).toBe(401); expect((await sit("anna", { table: t.id })).s).toBe(200);
+  expect((await sit("ben", { table: t.id })).s).toBe(409); expect((await sit("ben", { table: t.id, code: "0000" })).s).toBe(409);
+  const v = (await call("GET", "here", undefined, "anna")).d.visit; expect(v.via).toBe("web"); expect((await sit("ben", { table: t.id, code: v.code })).s).toBe(200);
+  await call("POST", "here/order", { items: { [item.id]: 1 }, cid: "a" }, "anna"); await call("POST", "here/order", { items: { [item.id]: 2 }, cid: "b" }, "ben"); expect((await call("GET", "here", undefined, "anna")).d.orders.length).toBe(2);
+  expect(JSON.stringify((await call("GET", "r/" + slug)).d)).not.toContain(v.code);
+  await enter("cara", t.seat); expect((await call("GET", "here", undefined, "cara")).d.visit.id).toBe(v.id); // the printed code joins the same table
+  expect((await call("GET", "table", undefined, "cara")).s).toBe(401); expect((await call("GET", "service/" + slug, undefined, "cara")).s).toBe(401);
+  await call("POST", "service/" + slug, { type: "close", id: v.id }, "staff"); expect((await call("GET", "here", undefined, "anna")).s).toBe(401); expect((await call("POST", "here/order", { items: { [item.id]: 1 } }, "ben")).s).toBe(401);
 });
 test("resetting links cancels the old ones, and cross-site posts are refused", async () => {
   expect((await call("POST", `admin/${slug}/reset`, {}, "admin")).s).toBe(200); expect((await call("GET", "service/" + slug, undefined, "staff")).s).toBe(401);

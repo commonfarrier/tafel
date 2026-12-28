@@ -32,6 +32,9 @@ export async function migrate() {
     id serial primary key, visit_id int not null references visits on delete cascade, restaurant_id int not null, table_id int not null,
     kind text not null, at timestamptz not null default now(), done_at timestamptz, done_by text);
   create index if not exists calls_visit on calls (visit_id);
+  alter table visits add column if not exists via text not null default 'tablet';
+  alter table visits add column if not exists code text not null default '';
+  update restaurants set profile = profile || '{"walkins": true}'::jsonb where profile->'walkins' is null;
   `);
 }
 

@@ -4,7 +4,7 @@ Walk through a restaurant in 3D, book a table from the view you like, and order 
 - `/` all restaurants, `/r/:name` one restaurant, `/booking/:code` a booking
 - `/owner` platform owner, `/manage/:name` restaurant admin, `/service/:name` waiters and kitchen, `/table` the tablet on a table
 
-There are no passwords. Each role opens a private link once per device. The owner link is printed in the server log at start.
+There are no passwords. Staff open a private link once per device. Guests scan the code on their table, or tap their table on the site (`/here`). The owner link is printed in the server log at start.
 
 ## Run
 Needs Bun and Postgres. No packages to install.

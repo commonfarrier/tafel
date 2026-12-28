@@ -19,7 +19,8 @@ async function bySlug(slug: string): Promise<Row> { const r = (await sql`select 
 const isOwner = (c: Ctx) => !!c.passes.owner;
 async function asAdmin(c: Ctx) { const r = await bySlug(c.p[1]); if (!isOwner(c) && c.passes.admin?.rid !== r.id) throw new Bad("Open your private admin link first.", 401); return r; }
 async function asStaff(c: Ctx) { const r = await bySlug(c.p[1]); if (!isOwner(c) && c.passes.admin?.rid !== r.id && c.passes.staff?.rid !== r.id) throw new Bad("Open your private staff link first.", 401); return r; }
-async function asTable(c: Ctx) { const t = c.passes.table; if (!t) throw new Bad("This device isn't set up as a table yet.", 401); const r = (await sql`select * from restaurants where id = ${t.rid}`)[0], table = r?.layout.tables.find((x: any) => x.id === t.tid); if (!table) throw new Bad("This table is no longer in the room plan.", 410); return { r, table }; }
+/** The tablet on a table ("table/…") or a guest's own phone ("here/…"). Both see and add to the same visit. */
+async function asTable(c: Ctx) { const own = c.p[0] === "here", t = own ? c.passes.guest : c.passes.table; if (!t) throw new Bad(own ? "This table has been closed. Scan the code on your table to start again." : "This device isn't set up as a table yet.", 401); const r = (await sql`select * from restaurants where id = ${t.rid}`)[0], table = r?.layout.tables.find((x: any) => x.id === t.tid); if (!table) throw new Bad("This table is no longer in the room plan.", 410); return { r, table }; }
 
 /* ---- live updates: devices are told that something changed, then fetch what they may see ---- */
 let server: ReturnType<typeof Bun.serve>;
@@ -33,7 +34,7 @@ async function occupancy(r: Row) {
   return Object.fromEntries(r.layout.tables.map((t: any) => [t.id, open.some((o: Row) => o.table_id === t.id) ? { s: "busy" } : ((b) => (b ? { s: "soon", at: ts(b.at) } : { s: "free" }))(soon.find((o: Row) => o.table_id === t.id))]));
 }
 const orderOut = (o: Row) => ({ id: o.id, v: o.visit_id, t: o.table_id, items: o.items, total: +o.total, note: o.note, s: o.status, at: ts(o.at), okAt: ts(o.ok_at), okBy: o.ok_by, readyAt: ts(o.ready_at), doneAt: ts(o.done_at), dBy: o.done_by, checkAt: ts(o.check_at), cBy: o.check_by });
-const visitOut = (v: Row) => ({ id: v.id, t: v.table_id, at: ts(v.opened_at), greeted: ts(v.greeted_at), gBy: v.greeted_by, sweet: ts(v.sweet_at), paidAt: ts(v.paid_at), paidHow: v.paid_how, paidBy: v.paid_by, rating: v.rating, closed: ts(v.closed_at) });
+const visitOut = (v: Row) => ({ id: v.id, t: v.table_id, at: ts(v.opened_at), greeted: ts(v.greeted_at), gBy: v.greeted_by, sweet: ts(v.sweet_at), paidAt: ts(v.paid_at), paidHow: v.paid_how, paidBy: v.paid_by, rating: v.rating, closed: ts(v.closed_at), via: v.via, code: v.code });
 const callOut = (k: Row) => ({ id: k.id, v: k.visit_id, t: k.table_id, kind: k.kind, at: ts(k.at), doneAt: ts(k.done_at), by: k.done_by });
 const bookingOut = (b: Row) => ({ id: b.id, t: b.table_id, code: b.code, name: b.name, phone: b.phone, party: b.party, note: b.note, at: ts(b.starts_at), until: ts(b.ends_at), status: b.status });
 async function service(r: Row) {
@@ -46,8 +47,9 @@ async function service(r: Row) {
 }
 const PAY = ["card", "cash", "split"], CALLS = ["water", "cutlery", "question", "problem", ...PAY];
 const one = (rows: Row[]) => { if (!rows.length) throw new Bad("Someone else has already done that.", 409); return rows[0]; };
-async function openVisit(rid: number, tid: number, booking: number | null = null) {
-  return (await sql`insert into visits (restaurant_id, table_id, booking_id) values (${rid}, ${tid}, ${booking}) on conflict (restaurant_id, table_id) where closed_at is null do nothing returning *`)[0]
+const joinCode = () => String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
+async function openVisit(rid: number, tid: number, booking: number | null = null, via = "tablet") {
+  return (await sql`insert into visits (restaurant_id, table_id, booking_id, via, code) values (${rid}, ${tid}, ${booking}, ${via}, ${joinCode()}) on conflict (restaurant_id, table_id) where closed_at is null do nothing returning *`)[0]
     ?? (await sql`select * from visits where restaurant_id = ${rid} and table_id = ${tid} and closed_at is null`)[0];
 }
 async function freeTables(r: Row, party: number, from: Date, to: Date, tx: any = sql) {
@@ -57,18 +59,28 @@ async function freeTables(r: Row, party: number, from: Date, to: Date, tx: any =
 }
 const code = () => crypto.getRandomValues(new Uint8Array(9)).toBase64({ alphabet: "base64url" });
 const cookie = (kind: string, token: string, secure: boolean) => `k_${kind}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${kind === "table" ? 31536000 : 15552000}${secure ? "; Secure" : ""}`;
-const links = async (r: Row) => ({ admin: await mint("admin", r.id, 0, r.keyver), staff: await mint("staff", r.id, 0, r.keyver), tables: await Promise.all(r.layout.tables.map(async (t: any) => ({ id: t.id, name: t.name, key: await mint("table", r.id, t.id, r.keyver) }))) });
+/** Give this phone a pass for the visit, and send it to the ordering page. */
+const letIn = async (c: Ctx, v: Row) => json({ go: "/here" }, 200, { "set-cookie": cookie("guest", await mint("guest", v.restaurant_id, v.table_id, v.id), c.url.protocol === "https:") });
+/** Guests who sit down before a paid table was reset get a fresh visit, not the last party's bill. */
+const clearPaid = (rid: number, tid: number) => sql`update visits set closed_at = now() where restaurant_id = ${rid} and table_id = ${tid} and closed_at is null and paid_at < now() - interval '10 minutes'`;
+const links = async (r: Row) => ({ admin: await mint("admin", r.id, 0, r.keyver), staff: await mint("staff", r.id, 0, r.keyver), tables: await Promise.all(r.layout.tables.map(async (t: any) => ({ id: t.id, name: t.name, key: await mint("table", r.id, t.id, r.keyver), seat: await mint("seat", r.id, t.id, r.keyver) }))) });
 
 /* ---- routes ---- */
 const routes: Record<string, (c: Ctx) => Promise<any>> = {
   "GET health": async () => { await sql`select 1`; return { ok: true }; },
   "GET me": async (c) => { const o: any = {}; for (const [k, p] of Object.entries(c.passes)) o[k] = p!.rid ? { slug: (await sql`select slug from restaurants where id = ${p!.rid}`)[0]?.slug, table: p!.tid } : {}; return o; },
   "POST key": async (c) => {
-    limit("key" + c.ip, 30, 6e5); const token = String(c.body?.key ?? ""), p = await check(token); if (!p) throw new Bad("This link no longer works. Ask for a new one.", 401);
+    limit("key" + c.ip, 200, 6e5); // a whole restaurant can share one Wi-Fi address
+    const token = String(c.body?.key ?? ""), p = await check(token); if (!p) throw new Bad("This link no longer works. Ask for a new one.", 401);
+    if (p.kind === "guest") throw new Bad("This link no longer works. Scan the code on your table.", 401);
+    if (p.kind === "seat") {
+      const r = (await sql`select * from restaurants where id = ${p.rid}`)[0]; if (!r.layout.tables.some((t: any) => t.id === p.tid)) throw new Bad("This table is no longer in the room plan. Ask a waiter.", 410); if (!r.profile.walkins) throw new Bad("Ordering by phone is switched off here. Your waiter will take your order.", 403);
+      await clearPaid(r.id, p.tid); const v = await openVisit(r.id, p.tid, null, "qr"); changed(r.id); return letIn(c, v);
+    }
     const slug = p.rid ? (await sql`select slug from restaurants where id = ${p.rid}`)[0].slug : "";
-    return json({ go: { owner: "/owner", admin: `/manage/${slug}`, staff: `/service/${slug}`, table: "/table" }[p.kind] }, 200, { "set-cookie": cookie(p.kind, token, c.url.protocol === "https:") });
+    return json({ go: { owner: "/owner", admin: `/manage/${slug}`, staff: `/service/${slug}`, table: "/table" }[p.kind as "owner"] }, 200, { "set-cookie": cookie(p.kind, token, c.url.protocol === "https:") });
   },
-  "POST signout": async (c) => { const k = String(c.body?.kind); if (!["owner", "admin", "staff", "table"].includes(k)) throw new Bad("Unknown."); return json({ ok: true }, 200, { "set-cookie": `k_${k}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` }); },
+  "POST signout": async (c) => { const k = String(c.body?.kind); if (!["owner", "admin", "staff", "table", "guest"].includes(k)) throw new Bad("Unknown."); return json({ ok: true }, 200, { "set-cookie": `k_${k}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` }); },
 
   /* public */
   "GET restaurants": async () => (await sql`select * from restaurants where live order by demo, id desc limit 200`).map((r: Row) => ({ slug: r.slug, demo: r.demo, name: r.profile.name, line: r.profile.line, address: r.profile.address, colors: r.layout.colors, layout: r.layout, seats: r.layout.tables.reduce((a: number, t: any) => a + t.seats, 0) })),
@@ -90,6 +102,22 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
       return (await tx`insert into bookings (restaurant_id, table_id, code, name, phone, party, note, starts_at, ends_at) values (${r.id}, ${t.id}, ${code()}, ${name}, ${phone}, ${party}, ${cleanText(b.note, 200)}, ${slot.at}, ${end}) returning *`)[0];
     });
     changed(r.id); return bookingOut(row);
+  },
+  /* already at the restaurant: no booking, straight to ordering */
+  "POST r/*/here": async (c) => {
+    limit("here" + c.ip, 80, 36e5); const r = await bySlug(c.p[1]), t = r.layout.tables.find((x: any) => x.id === Number(c.body?.table)); if (!r.live || !r.profile.walkins) throw new Bad("Ordering by phone is switched off here. Your waiter will take your order."); if (!t) throw new Bad("Tap the table you're sitting at.");
+    await clearPaid(r.id, t.id); const v = (await sql`select * from visits where restaurant_id = ${r.id} and table_id = ${t.id} and closed_at is null`)[0];
+    if (v) { limit("join" + v.id, 12, 6e5); if (!v.code || String(c.body?.code ?? "").trim() !== v.code) throw new Bad(c.body?.code ? "That code doesn't match this table. Check it with your friends or your waiter." : "This table is already in use. Add its 4-digit code to join.", 409); return letIn(c, v); }
+    const b = (await sql`select starts_at from bookings where restaurant_id = ${r.id} and table_id = ${t.id} and status = 'booked' and starts_at < now() + interval '45 minutes' and starts_at > now() - interval '30 minutes' limit 1`)[0];
+    if (b) throw new Bad(`Table ${t.name} is booked for ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: r.profile.tz }).format(b.starts_at)}. If that's you, check in from your booking page. If not, choose another table.`, 409);
+    const n = await openVisit(r.id, t.id, null, "web"); if (n.via !== "web") throw new Bad("This table was just taken. Add its 4-digit code to join.", 409); changed(r.id); return letIn(c, n);
+  },
+  "POST booking/*/arrive": async (c) => {
+    const b = (await sql`select * from bookings where code = ${c.p[1]}`)[0]; if (!b) throw new Bad("We can't find that booking.", 404);
+    if (b.status === "seated") { const v = (await sql`select * from visits where booking_id = ${b.id} and closed_at is null`)[0]; if (v) return letIn(c, v); }
+    if (b.status !== "booked") throw new Bad("This booking is no longer open. Ask a waiter for help."); if (ts(b.starts_at) > Date.now() + 60 * 60e3) throw new Bad("You can check in from an hour before your booking."); if (ts(b.ends_at) < Date.now()) throw new Bad("This booking has passed. Ask a waiter for a table.");
+    await clearPaid(b.restaurant_id, b.table_id); const v = await openVisit(b.restaurant_id, b.table_id, b.id, "booking"); if (v.booking_id !== b.id) throw new Bad("Your table is still in use. A waiter will help you.", 409);
+    await sql`update bookings set status = 'seated' where id = ${b.id}`; changed(b.restaurant_id); return letIn(c, v);
   },
   "GET booking/*": async (c) => { const b = (await sql`select * from bookings where code = ${c.p[1]}`)[0]; if (!b) throw new Bad("We can't find that booking.", 404); const r = (await sql`select * from restaurants where id = ${b.restaurant_id}`)[0]; return { booking: bookingOut(b), restaurant: { slug: r.slug, profile: r.profile, table: r.layout.tables.find((t: any) => t.id === b.table_id)?.name ?? String(b.table_id) } }; },
   "POST booking/*/cancel": async (c) => { const b = one(await sql`update bookings set status = 'cancelled' where code = ${c.p[1]} and status = 'booked' returning *`); changed(b.restaurant_id); return bookingOut(b); },
@@ -128,8 +156,8 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
       sweet: () => sql`update visits set sweet_at = now() where id = ${id} and restaurant_id = ${R} returning id`,
       paid: () => sql.begin(async (tx) => { const how = PAY.includes(c.body?.how) ? c.body.how : "card"; const v = await tx`update visits set paid_at = now(), paid_by = ${by}, paid_how = ${how} where id = ${id} and restaurant_id = ${R} and paid_at is null returning id`; if (v.length) await tx`update calls set done_at = now(), done_by = ${by} where visit_id = ${id} and done_at is null and kind in ('card','cash','split')`; return v; }),
       close: () => sql.begin(async (tx) => { const v = await tx`update visits set closed_at = now() where id = ${id} and restaurant_id = ${R} and closed_at is null returning id, booking_id`; if (v[0]?.booking_id) await tx`update bookings set status = 'done', ends_at = greatest(starts_at, least(ends_at, now())) where id = ${v[0].booking_id}`; return v; }),
-      seat: async () => { if (!r.layout.tables.some((t: any) => t.id === id)) throw new Bad("No such table."); return [await openVisit(R, id)]; },
-      arrive: async () => { const b = one(await sql`update bookings set status = 'seated' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning *`); const v = await openVisit(R, b.table_id, b.id); return [v]; },
+      seat: async () => { if (!r.layout.tables.some((t: any) => t.id === id)) throw new Bad("No such table."); return [await openVisit(R, id, null, "staff")]; },
+      arrive: async () => { const b = one(await sql`update bookings set status = 'seated' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning *`); const v = await openVisit(R, b.table_id, b.id, "booking"); return [v]; },
       noshow: () => sql`update bookings set status = 'noshow' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning id`,
       cancel: () => sql`update bookings set status = 'cancelled' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning id`,
       off: async () => { const menu = r.menu.map((k: any) => ({ ...k, items: k.items.map((d: any) => (d.id === c.body?.dish ? { ...d, off: !!c.body?.off } : d)) })); return sql`update restaurants set menu = ${menu} where id = ${R} returning id`; },
@@ -174,13 +202,15 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
   "POST owner/*": async (c) => { if (!isOwner(c)) throw new Bad("Open your private owner link first.", 401); const r = await bySlug(c.p[1]); if (typeof c.body?.live === "boolean") await sql`update restaurants set live = ${c.body.live} where id = ${r.id}`; if (c.body?.remove === r.slug) await sql`delete from restaurants where id = ${r.id}`; return { ok: true }; },
 };
 
+for (const k of ["GET table", "POST table/order", "POST table/call", "POST table/rate"]) routes[k.replace("table", "here")] = routes[k];
+
 /* ---- web server ---- */
 const PUB = join(import.meta.dir, "../public"), SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
-const PAGES = /^\/($|r\/|booking\/|table|service\/|manage\/|owner|key)/;
+const PAGES = /^\/($|r\/|booking\/|table|here|service\/|manage\/|owner|key)/;
 async function handle(req: Request, srv: any): Promise<Response | undefined> {
   const url = new URL(req.url); if (req.headers.get("x-forwarded-proto") === "https") url.protocol = "https:";
   if (url.pathname === "/live") {
-    const p = await passes(req), slug = url.searchParams.get("r"), rid = p.table && url.searchParams.has("table") ? p.table.rid : (await sql`select id from restaurants where slug = ${slug}`)[0]?.id;
+    const p = await passes(req), slug = url.searchParams.get("r"), rid = p.table && url.searchParams.has("table") ? p.table.rid : p.guest && url.searchParams.has("here") ? p.guest.rid : (await sql`select id from restaurants where slug = ${slug}`)[0]?.id;
     const o = req.headers.get("origin"); if (!rid || (o && new URL(o).host !== url.host)) return new Response("No", { status: 403 });
     return srv.upgrade(req, { data: { rid } }) ? undefined : new Response("Expected a WebSocket", { status: 400 });
   }
@@ -204,6 +234,7 @@ const zipped = new Map<string, Uint8Array>();
 
 for (let i = 0; ; i++) try { await sql`select 1`; break; } catch (e) { if (i > 20) throw e; await Bun.sleep(1500); } // the database can start after the app
 await migrate(); await initAuth(); if (process.env.SEED !== "off") await seed();
+for (const r of await sql`select id, menu from restaurants`) if (r.menu.some((c: any) => c.items.some((d: any) => !d.id))) await sql`update restaurants set menu = ${cleanMenu(r.menu)} where id = ${r.id}`; // menus saved before every dish had an id
 server = Bun.serve({
   port: Number(process.env.PORT) || 3000, hostname: "0.0.0.0", maxRequestBodySize: 4 * 1024 * 1024,
   async fetch(req, srv) { try { return (await handle(req, srv)) as Response; } catch (e: any) { if (e instanceof Bad) return json({ error: e.message }, e.status); console.error(req.method, new URL(req.url).pathname, e?.message); return json({ error: "Something went wrong. Please try again." }, 500); } },
