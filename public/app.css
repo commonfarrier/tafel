@@ -61,3 +61,12 @@ dialog.pad{height:min(820px,calc(100% - 32px));max-height:none}dialog.pad .in{he
 .seal{position:relative;width:148px;height:148px;margin-bottom:10px;animation:seal .7s both cubic-bezier(.3,1.6,.5,1)}.seal svg{width:100%;height:100%;fill:none;stroke-linecap:round;stroke-linejoin:round}.seal circle{fill:var(--hot);stroke:none}.seal path{stroke:var(--onhot);stroke-width:9;stroke-dasharray:74;animation:tick .5s .35s both ease-out}.seal i{position:absolute;left:50%;top:50%;width:7px;height:20px;margin:-10px -3.5px;border-radius:4px;background:var(--text);opacity:0;transform:rotate(calc(var(--i)*22.5deg)) translateY(-70px);animation:spark .9s .3s ease-out}.seal i:nth-child(even){background:var(--hot)}@keyframes tick{from{stroke-dashoffset:74}}@keyframes seal{from{transform:scale(0) rotate(-30deg)}}@keyframes spark{0%{opacity:1}100%{opacity:0;transform:rotate(calc(var(--i)*22.5deg)) translateY(-150px) scaleY(.4)}}
 @media(prefers-reduced-motion:reduce){.arrived *,.cam b::after{animation:none!important}}
 .tight .btn{padding:0 8px;font-size:15px;white-space:nowrap}
+/* glass panels */
+.dock,.panel,.seg,.rooms button,.rail article{border:1px solid color-mix(in srgb,var(--text) 13%,transparent)}
+.dock{background:linear-gradient(color-mix(in srgb,var(--bg) 74%,transparent),color-mix(in srgb,var(--bg) 90%,transparent));-webkit-backdrop-filter:blur(20px) saturate(1.3);backdrop-filter:blur(20px) saturate(1.3);box-shadow:0 24px 70px #0007,inset 0 1px 0 #ffffff1f;border-radius:30px;padding:20px}
+.seg,.rooms button:not([aria-pressed=true]){-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);background:color-mix(in srgb,var(--bg) 66%,transparent)}
+.dock .btn:not(.hot):not(.sure){background:color-mix(in srgb,var(--text) 11%,transparent)}.dock .btn:not(.hot):not(.sure):hover{background:color-mix(in srgb,var(--text) 18%,transparent)}
+.btn.hot{background:linear-gradient(color-mix(in srgb,var(--hot) 88%,#fff),var(--hot));box-shadow:inset 0 1px 0 #ffffff59,0 8px 26px color-mix(in srgb,var(--hot) 32%,transparent)}.btn.hot:disabled{box-shadow:none}
+.pins span{box-shadow:0 0 0 4px #ffffff26,0 6px 18px #0009}
+dialog.modal{border:1px solid color-mix(in srgb,var(--text) 13%,transparent)}
+@supports not (backdrop-filter:blur(1px)){.dock{background:color-mix(in srgb,var(--bg) 90%,transparent)}}
