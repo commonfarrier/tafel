@@ -1,4 +1,4 @@
-# Tafel
+# Seatscape
 Walk through a restaurant in 3D, book a table from the view you like, and order from the tablet when you sit down.
 
 - `/` all restaurants, `/r/:name` one restaurant, `/booking/:code` a booking

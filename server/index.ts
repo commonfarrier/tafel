@@ -189,6 +189,14 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
   },
   "POST admin/*/reset": async (c) => { const r = await asAdmin(c), n = (await sql`update restaurants set keyver = keyver + 1 where id = ${r.id} returning *`)[0], l = await links(n); changed(r.id, "setup"); return json(l, 200, isOwner(c) ? {} : { "set-cookie": cookie("admin", l.admin, c.url.protocol === "https:") }); },
 
+  /* restaurants asking for a demo */
+  "POST lead": async (c) => {
+    limit("lead" + c.ip, 6, 36e5); const b = c.body ?? {}, restaurant = cleanText(b.restaurant, 60), name = cleanText(b.name, 60), phone = cleanText(b.phone, 30), email = cleanText(b.email, 90); if (!restaurant || !name) throw new Bad("Add your restaurant's name and your own."); if (phone.replace(/\D/g, "").length < 7 && !/^\S+@\S+\.\S+$/.test(email)) throw new Bad("Add a phone number or an email address so we can reach you.");
+    if (!b.website) await sql`insert into leads (restaurant, name, phone, email, city, source) values (${restaurant}, ${name}, ${phone}, ${email}, ${cleanText(b.city, 60)}, ${cleanText(b.source, 30)})`; return { ok: true }; // "website" is a hidden box that only bots fill in
+  },
+  "GET owner/leads": async (c) => { if (!isOwner(c)) throw new Bad("Open your private owner link first.", 401); return (await sql`select * from leads order by id desc limit 200`).map((l: Row) => ({ ...l, at: ts(l.at) })); },
+  "POST owner/leads": async (c) => { if (!isOwner(c)) throw new Bad("Open your private owner link first.", 401); const id = Math.floor(Number(c.body?.id)) || 0; c.body?.remove ? await sql`delete from leads where id = ${id}` : await sql`update leads set done = ${!!c.body?.done} where id = ${id}`; return { ok: true }; },
+
   /* platform owner */
   "GET owner": async (c) => { if (!isOwner(c)) throw new Bad("Open your private owner link first.", 401);
     const rows = await sql`select r.*, (select count(*)::int from visits v where v.restaurant_id = r.id and closed_at is null) as busy, (select coalesce(sum(total),0)::float from orders o where o.restaurant_id = r.id and status <> 'no' and at > now() - interval '30 days') as sales, (select count(*)::int from bookings b where b.restaurant_id = r.id and status = 'booked' and starts_at > now()) as booked from restaurants r order by demo, id desc`;
@@ -206,7 +214,7 @@ for (const k of ["GET table", "POST table/order", "POST table/call", "POST table
 
 /* ---- web server ---- */
 const PUB = join(import.meta.dir, "../public"), SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
-const PAGES = /^\/($|r\/|booking\/|table|here|service\/|manage\/|owner|key)/;
+const PAGES = /^\/($|r\/|booking\/|table|here|business|service\/|manage\/|owner|key)/;
 async function handle(req: Request, srv: any): Promise<Response | undefined> {
   const url = new URL(req.url); if (req.headers.get("x-forwarded-proto") === "https") url.protocol = "https:";
   if (url.pathname === "/live") {
@@ -240,6 +248,6 @@ server = Bun.serve({
   async fetch(req, srv) { try { return (await handle(req, srv)) as Response; } catch (e: any) { if (e instanceof Bad) return json({ error: e.message }, e.status); console.error(req.method, new URL(req.url).pathname, e?.message); return json({ error: "Something went wrong. Please try again." }, 500); } },
   websocket: { idleTimeout: 60, open(ws: any) { ws.subscribe("r" + ws.data.rid); }, message(ws, m) { if (m === "ping") ws.send("pong"); }, close() {} },
 });
-console.log(`Tafel is running on port ${server.port}.`);
+console.log(`Seatscape is running on port ${server.port}.`);
 const host = process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${server.port}`;
 console.log(`Owner link (keep it private): ${host}/key#${await mint("owner", 0, 0, await ownerVersion())}`);

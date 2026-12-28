@@ -49,6 +49,7 @@ test("walk-ins order from their own phone with no booking", async () => {
   expect((await call("GET", "table", undefined, "cara")).s).toBe(401); expect((await call("GET", "service/" + slug, undefined, "cara")).s).toBe(401);
   await call("POST", "service/" + slug, { type: "close", id: v.id }, "staff"); expect((await call("GET", "here", undefined, "anna")).s).toBe(401); expect((await call("POST", "here/order", { items: { [item.id]: 1 } }, "ben")).s).toBe(401);
 });
+test("demo requests reach the owner only", async () => { expect((await call("POST", "lead", { restaurant: "X", name: "Y" })).s).toBe(400); expect((await call("POST", "lead", { restaurant: "Café <b>", name: "Y", phone: "0820000000", source: "tiktok" })).s).toBe(200); expect((await call("GET", "owner/leads")).s).toBe(401); const l = (await call("GET", "owner/leads", undefined, "owner")).d; expect(l[0].source).toBe("tiktok"); await call("POST", "owner/leads", { id: l[0].id, remove: true }, "owner"); });
 test("resetting links cancels the old ones, and cross-site posts are refused", async () => {
   expect((await call("POST", `admin/${slug}/reset`, {}, "admin")).s).toBe(200); expect((await call("GET", "service/" + slug, undefined, "staff")).s).toBe(401);
   expect((await fetch(BASE + "/api/table/start", { method: "POST", headers: { origin: "https://evil.test", "content-type": "application/json" }, body: "{}" })).status).toBe(403);

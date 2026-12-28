@@ -12,7 +12,7 @@ const fail = (e) => { const l = $("#load"); l.classList.remove("off"); put(l, ht
   try {
     if (document.fonts) await Promise.race([Promise.all([document.fonts.load('40px "Yeseva One"'), document.fonts.load("600 16px Figtree")]), new Promise((r) => setTimeout(r, 1800))]).catch(() => {});
     if (P[0] === "key") { const key = location.hash.slice(1); history.replaceState(null, "", "/key"); const d = await api("POST", "key", { key }); location.replace(d.go); return; }
-    const page = { undefined: ["site", "home"], r: ["site", "restaurant"], booking: ["site", "booking"], table: ["table", "table"], here: ["table", "here"], service: ["service", "service"], manage: ["manage", "manage"], owner: ["owner", "owner"] }[P[0]]; if (!page) throw new Error("This page isn’t here.");
+    const page = { undefined: ["site", "home"], r: ["site", "restaurant"], booking: ["site", "booking"], business: ["site", "business"], table: ["table", "table"], here: ["table", "here"], service: ["service", "service"], manage: ["manage", "manage"], owner: ["owner", "owner"] }[P[0]]; if (!page) throw new Error("This page isn’t here.");
     const mod = await import(`./${page[0]}.js`); await mod[page[1]](P[1]);
   } catch (e) { console.error(e); fail(e); }
 })();
