@@ -8,6 +8,8 @@ There are no passwords. Staff open a private link once per device. Guests scan t
 
 A restaurant has one or more rooms (`layout.rooms`). Table ids are unique across all of them. Waiters can take an order for any table from `/service/:name`; it goes straight to the kitchen. When a bill is marked as paid, the table's screens say thank you and return to the main view.
 
+A booking gets a QR code that opens `/booking/:code`. The guest can have it sent as a phone notification (Web Push, `server/push.ts`; keys are made on first start and kept in the database) or save it as a picture. Staff scan it from the waiter screen: `POST service/:name/scan` checks that it is real, for this restaurant and for now, seats the party and tells the guest. iPhones allow notifications only from a page on the Home Screen.
+
 ## Run
 Needs Bun and Postgres. No packages to install.
 

@@ -3,6 +3,8 @@ import { check, initAuth, mint, ownerVersion, passes, type Pass } from "./auth";
 import { migrate, sql } from "./db";
 import { Bad, cleanLayout, cleanMenu, cleanProfile, cleanText, DEFAULT_HOURS, localDate, priceOrder, slotTimes, tableName, tablesOf } from "./domain";
 import { canRead, readPhoto } from "./photo";
+import { cleanSub, deliver, newKeys, type Keys, type Sub } from "./push";
+import { qrPng } from "./qr";
 import { seed, STARTER_MENU } from "./seed";
 
 type Ctx = { req: Request; url: URL; p: string[]; ip: string; body: any; passes: Partial<Record<Pass["kind"], Pass>> };
@@ -21,6 +23,25 @@ async function asAdmin(c: Ctx) { const r = await bySlug(c.p[1]); if (!isOwner(c)
 async function asStaff(c: Ctx) { const r = await bySlug(c.p[1]); if (!isOwner(c) && c.passes.admin?.rid !== r.id && c.passes.staff?.rid !== r.id) throw new Bad("Open your private staff link first.", 401); return r; }
 /** The tablet on a table ("table/…") or a guest's own phone ("here/…"). Both see and add to the same visit. */
 async function asTable(c: Ctx) { const own = c.p[0] === "here", t = own ? c.passes.guest : c.passes.table; if (!t) throw new Bad(own ? "This table has been closed. Scan the code on your table to start again." : "This device isn't set up as a table yet.", 401); const r = (await sql`select * from restaurants where id = ${t.rid}`)[0], table = r && tablesOf(r.layout).find((x: any) => x.id === t.tid); if (!table) throw new Bad("This table is no longer in the room plan.", 410); return { r, table }; }
+
+/* ---- booking notifications ---- */
+let pushKeys: Keys, host = "";
+async function initPush() { await sql`insert into meta (k, v) values ('push', ${JSON.stringify(await newKeys())}) on conflict do nothing`; pushKeys = JSON.parse((await sql`select v from meta where k = 'push'`)[0].v); }
+/** Tell every device that asked about this booking. True if at least one message was accepted. */
+async function tell(b: Row, only?: string) {
+  const r = (await sql`select profile, layout from restaurants where id = ${b.restaurant_id}`)[0], subs = await sql`select * from pushes where booking_id = ${b.id} and (${only ?? null}::text is null or endpoint = ${only ?? null})`; if (!r || !subs.length) return false;
+  const f = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { ...o, timeZone: r.profile.tz }).format(b.starts_at), when = `${f({ weekday: "short", day: "numeric", month: "short" })} at ${f({ hour: "2-digit", minute: "2-digit" })}`, on = b.status === "booked", here = b.status === "seated";
+  const msg = { title: here ? `Welcome to ${r.profile.name}` : on ? `Your table at ${r.profile.name} is booked` : `${r.profile.name} cancelled your booking`, body: here ? `Table ${tableName(r.layout, b.table_id)} is ready for you.${r.profile.walkins ? " Tap to order from your phone." : ""}` : on ? `${when}. Table ${tableName(r.layout, b.table_id)}, ${b.party} ${b.party === 1 ? "person" : "people"}. Show this code when you arrive.` : `It was for ${when}.`, tag: "booking-" + b.code, url: "/booking/" + b.code, ...(on ? { image: `/api/booking/${b.code}/qr.png?wide=1` } : {}) };
+  const res = await Promise.all(subs.map(async (s: Row) => { const out = await deliver(s as Sub, msg, pushKeys, host.startsWith("https") ? host : "mailto:hello@example.com"); if (out === "gone") await sql`delete from pushes where booking_id = ${b.id} and endpoint = ${s.endpoint}`; return out; })); return res.includes("sent");
+}
+/** Give a booked party their table. Guests who already scanned the code on it keep that visit; anyone else has to leave first. */
+async function seatBooking(r: Row, b: Row) {
+  await clearPaid(r.id, b.table_id, 0); const now = (await sql`select id, booking_id, opened_at from visits where restaurant_id = ${r.id} and table_id = ${b.table_id} and closed_at is null`)[0];
+  if (now && now.booking_id !== b.id && (now.booking_id || ts(now.opened_at) < ts(b.starts_at) - 45 * 60e3)) throw new Bad(`Table ${tableName(r.layout, b.table_id)} still has guests. Free it first, then try again.`, 409);
+  const s = one(await sql`update bookings set status = 'seated' where id = ${b.id} and status = 'booked' returning *`), v = await openVisit(r.id, b.table_id, b.id, "booking"); if (v.booking_id === null) await sql`update visits set booking_id = ${b.id} where id = ${v.id}`;
+  tell(s).catch((e) => console.error("tell", e?.message)); return s;
+}
+const bookingBy = async (code: string) => { const b = (await sql`select * from bookings where code = ${code}`)[0]; if (!b) throw new Bad("We can't find that booking.", 404); return b as Row; };
 
 /* ---- live updates: devices are told that something changed, then fetch what they may see ---- */
 let server: ReturnType<typeof Bun.serve>;
@@ -121,7 +142,18 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
     await clearPaid(b.restaurant_id, b.table_id); const v = await openVisit(b.restaurant_id, b.table_id, b.id, "booking"); if (v.booking_id !== b.id) throw new Bad("Your table is still in use. A waiter will help you.", 409);
     await sql`update bookings set status = 'seated' where id = ${b.id}`; changed(b.restaurant_id); return letIn(c, v);
   },
-  "GET booking/*": async (c) => { const b = (await sql`select * from bookings where code = ${c.p[1]}`)[0]; if (!b) throw new Bad("We can't find that booking.", 404); const r = (await sql`select * from restaurants where id = ${b.restaurant_id}`)[0]; return { booking: bookingOut(b), restaurant: { slug: r.slug, profile: r.profile, table: tableName(r.layout, b.table_id) } }; },
+  "GET booking/*": async (c) => { const b = (await sql`select * from bookings where code = ${c.p[1]}`)[0]; if (!b) throw new Bad("We can't find that booking.", 404); const r = (await sql`select * from restaurants where id = ${b.restaurant_id}`)[0]; return { booking: bookingOut(b), restaurant: { slug: r.slug, profile: r.profile, table: tableName(r.layout, b.table_id) }, staff: c.passes.staff?.rid === r.id || c.passes.admin?.rid === r.id }; },
+  "GET push/key": async () => ({ key: pushKeys.publicKey }),
+  /* the code opens the booking: a guest sees it, a waiter's phone also offers to seat them */
+  "GET booking/*/qr.png": async (c) => { const b = await bookingBy(c.p[1]); return new Response(qrPng(`${c.url.origin}/booking/${b.code}`, c.url.searchParams.has("wide")), { headers: { "content-type": "image/png", "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } }); },
+  /* iPhones only allow notifications from a page on the Home Screen, so a booking can be added there and opens as itself */
+  "GET booking/*/app.webmanifest": async (c) => { const b = await bookingBy(c.p[1]), r = (await sql`select profile from restaurants where id = ${b.restaurant_id}`)[0], u = "/booking/" + b.code; return Response.json({ id: u, start_url: u, scope: "/", name: `${r.profile.name} booking`, short_name: r.profile.name, display: "standalone", background_color: "#1d0d17", theme_color: "#1d0d17", icons: [192, 512].map((n) => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png" })) }, { headers: { "content-type": "application/manifest+json", "cache-control": "no-store" } }); },
+  "POST booking/*/notify": async (c) => {
+    limit("notify" + c.ip, 20, 36e5); const b = await bookingBy(c.p[1]), s = cleanSub(c.body?.sub); if (!s) throw new Bad("This browser can't receive notifications. Save the QR code instead."); if (b.status !== "booked") throw new Bad("This booking is no longer open.");
+    if ((await sql`select count(*)::int as n from pushes where booking_id = ${b.id} and endpoint <> ${s.endpoint}`)[0].n >= 5) throw new Bad("This booking is already on five devices.");
+    await sql`insert into pushes (booking_id, endpoint, p256dh, auth) values (${b.id}, ${s.endpoint}, ${s.p256dh}, ${s.auth}) on conflict (booking_id, endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth`;
+    if (!(await tell(b, s.endpoint))) throw new Bad("The notification could not be sent. Save the QR code instead.", 502); return { sent: true };
+  },
   "POST booking/*/cancel": async (c) => { const b = one(await sql`update bookings set status = 'cancelled' where code = ${c.p[1]} and status = 'booked' returning *`); changed(b.restaurant_id); return bookingOut(b); },
 
   /* table tablet */
@@ -166,12 +198,23 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
         await sql`update visits set greeted_at = now(), greeted_by = ${by} where id = ${v.id} and greeted_at is null`;
         return sql`insert into orders (visit_id, restaurant_id, table_id, items, total, note, client_id, status, ok_at, ok_by, placed_by) values (${v.id}, ${R}, ${id}, ${o.items}, ${o.total}, ${cleanText(c.body?.note, 300)}, ${`${v.id}:${cid}`}, 'cook', now(), ${by}, ${by}) on conflict (client_id) do update set client_id = excluded.client_id returning id`;
       },
-      arrive: async () => { const b = one(await sql`update bookings set status = 'seated' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning *`); const v = await openVisit(R, b.table_id, b.id, "booking"); return [v]; },
+      arrive: async () => [await seatBooking(r, one(await sql`select * from bookings where id = ${id} and restaurant_id = ${R} and status = 'booked'`))],
       noshow: () => sql`update bookings set status = 'noshow' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning id`,
-      cancel: () => sql`update bookings set status = 'cancelled' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning id`,
+      cancel: async () => { const rows = await sql`update bookings set status = 'cancelled' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning *`; if (rows[0]) tell(rows[0]).catch((e) => console.error("tell", e?.message)); return rows; },
       off: async () => { const menu = r.menu.map((k: any) => ({ ...k, items: k.items.map((d: any) => (d.id === c.body?.dish ? { ...d, off: !!c.body?.off } : d)) })); return sql`update restaurants set menu = ${menu} where id = ${R} returning id`; },
     };
     if (!Object.hasOwn(acts, type)) throw new Bad("Unknown action."); one(await acts[type]()); changed(R, type === "off" ? "setup" : "service"); return { ok: true };
+  },
+
+  /* a guest's QR code, checked by anyone with the staff link: is it real, is it ours, is it for now? */
+  "POST service/*/scan": async (c) => {
+    const r = await asStaff(c), { code: k, id, sure } = c.body ?? {}, b = (id ? await sql`select * from bookings where id = ${Number(id) || 0} and restaurant_id = ${r.id}` : await sql`select * from bookings where code = ${String(k ?? "").slice(0, 60)}`)[0]; if (!b) throw new Bad("We have no booking with this code.", 404);
+    if (b.restaurant_id !== r.id) throw new Bad("This booking is for a different restaurant.", 409);
+    const tz = r.profile.tz, f = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { ...o, timeZone: tz }).format(b.starts_at), time = f({ hour: "2-digit", minute: "2-digit" }), day = f({ weekday: "long", day: "numeric", month: "long" }), table = tableName(r.layout, b.table_id), at = ts(b.starts_at), now = Date.now();
+    if (b.status === "seated") throw new Bad(`${b.name} is already checked in at table ${table}.`, 409); if (b.status === "cancelled") throw new Bad(`${b.name}’s booking for ${day} was cancelled.`, 409); if (b.status !== "booked") throw new Bad(`This code has already been used, or the booking was closed. It was for ${day} at ${time}.`, 409);
+    if (ts(b.ends_at) < now) throw new Bad(`This booking has passed. It was for ${day} at ${time}.`, 409); if (localDate(at, tz) !== localDate(now, tz) && at > now + 36e5) throw new Bad(`This booking is for ${day} at ${time}, not today.`, 409);
+    const out = { id: b.id, t: b.table_id, table, name: b.name, party: b.party, note: b.note, time }; if (at > now + 36e5 && !sure) return { ...out, early: true };
+    await seatBooking(r, b); changed(r.id); return out;
   },
 
   /* restaurant admin */
@@ -250,13 +293,13 @@ async function handle(req: Request, srv: any): Promise<Response | undefined> {
 const zipped = new Map<string, Uint8Array>();
 
 for (let i = 0; ; i++) try { await sql`select 1`; break; } catch (e) { if (i > 20) throw e; await Bun.sleep(1500); } // the database can start after the app
-await migrate(); await initAuth(); if (process.env.SEED !== "off") await seed();
+await migrate(); await initAuth(); await initPush(); if (process.env.SEED !== "off") await seed();
 for (const r of await sql`select id, menu from restaurants`) if (r.menu.some((c: any) => c.items.some((d: any) => !d.id))) await sql`update restaurants set menu = ${cleanMenu(r.menu)} where id = ${r.id}`; // menus saved before every dish had an id
 server = Bun.serve({
   port: Number(process.env.PORT) || 3000, hostname: "0.0.0.0", maxRequestBodySize: 4 * 1024 * 1024,
   async fetch(req, srv) { try { return (await handle(req, srv)) as Response; } catch (e: any) { if (e instanceof Bad) return json({ error: e.message }, e.status); console.error(req.method, new URL(req.url).pathname, e?.message); return json({ error: "Something went wrong. Please try again." }, 500); } },
   websocket: { idleTimeout: 60, open(ws: any) { ws.subscribe("r" + ws.data.rid); }, message(ws, m) { if (m === "ping") ws.send("pong"); }, close() {} },
 });
+host = process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${server.port}`;
 console.log(`Seatscape is running on port ${server.port}.`);
-const host = process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : `http://localhost:${server.port}`;
 console.log(`Owner link (keep it private): ${host}/key#${await mint("owner", 0, 0, await ownerVersion())}`);

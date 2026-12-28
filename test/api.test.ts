@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 // Runs against a started server: BASE and OWNER (the key after # in the owner link).
 const BASE = process.env.BASE ?? "http://localhost:3111";
 const jar: Record<string, string> = {};
-const call = async (m: string, p: string, body?: any, who = "") => { const r = await fetch(BASE + "/api/" + p, { method: m, headers: { ...(body ? { "content-type": "application/json" } : {}), cookie: jar[who] ?? "" }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get("set-cookie"); return { s: r.status, sc, d: await r.json() }; };
+const call = async (m: string, p: string, body?: any, who = "") => { const r = await fetch(BASE + "/api/" + p, { method: m, headers: { "x-forwarded-for": `test-${Math.random()}`, ...(body ? { "content-type": "application/json" } : {}), cookie: jar[who] ?? "" }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get("set-cookie"); return { s: r.status, sc, d: await r.json() }; };
 const enter = async (who: string, key: string) => { const r = await call("POST", "key", { key }); expect(r.s).toBe(200); jar[who] = r.sc!.split(";")[0]; };
 let slug = "", links: any, tid = 0, menu: any;
 const day = (() => { const d = new Date(Date.now() + 3 * 864e5); while (d.getUTCDay() === 1) d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
@@ -65,6 +65,18 @@ test("a waiter orders for a table, and paying ends the visit", async () => {
   expect((await call("GET", "here", undefined, "dan")).d.orders.length).toBe(1); // the guests see it on their phone
   await act("paid", v.id, { how: "cash" }); expect((await act("order", id, { items: { [item.id]: 1 }, cid: "w2" })).s).toBe(409); expect((await call("GET", "here", undefined, "dan")).d.visit.paidAt).toBeGreaterThan(0); expect((await call("POST", "here/rate", { n: 4 }, "dan")).s).toBe(200);
   await enter("table", (await call("GET", "admin/" + slug, undefined, "admin")).d.links.tables[3].key); await call("POST", "table/start", {}, "table"); const n = (await call("GET", "table", undefined, "table")).d; expect(n.visit.id).not.toBe(v.id); expect(n.orders.length).toBe(0); // new guests never see the last bill
+});
+test("a booking has a QR code, and can be sent to a phone", async () => {
+  const b = (await call("POST", `r/${slug}/book`, { date: day, time: "14:00", party: 2, name: "Q", phone: "0820000000" })).d, at = "booking/" + b.code; const png = await fetch(`${BASE}/api/${at}/qr.png`); expect(png.headers.get("content-type")).toBe("image/png"); expect((await fetch(`${BASE}/api/booking/nope/qr.png`)).status).toBe(404);
+  expect((await fetch(`${BASE}/api/${at}/app.webmanifest`).then((r) => r.json())).start_url).toBe("/booking/" + b.code); expect((await call("GET", "push/key")).d.key.length).toBe(87);
+  expect((await call("POST", at + "/notify", { sub: { endpoint: "https://127.0.0.1/x", keys: {} } })).s).toBe(400); expect((await call("GET", at)).d.staff).toBe(false);
+  await enter("staff", (await call("GET", "admin/" + slug, undefined, "admin")).d.links.staff); expect((await call("GET", at, undefined, "staff")).d.staff).toBe(true); expect((await call("POST", "service/" + slug, { type: "arrive", id: b.id }, "staff")).s).toBe(200); expect((await call("GET", at)).d.booking.status).toBe("seated");
+});
+test("a scanned code is checked before anyone is seated", async () => {
+  const scan = (b: any, who = "staff", at = slug) => call("POST", `service/${at}/scan`, b, who), book = async (date: string, time: string, party = 2) => (await call("POST", `r/${slug}/book`, { date, time, party, name: "Zola", phone: "0820000000" })).d;
+  const b = await book(day, "20:00"); expect((await scan({ code: b.code }, "")).s).toBe(401); expect((await scan({ code: "made-up" })).s).toBe(404); const later = await scan({ code: b.code }); expect(later.s).toBe(409); expect(later.d.error).toContain("not today");
+  await enter("other", (await call("GET", "admin/marula", undefined, "owner")).d.links.staff); const wrong = await scan({ code: b.code }, "other", "marula"); expect(wrong.s).toBe(409); expect(wrong.d.error).toContain("different restaurant"); expect(wrong.d.error).not.toContain("Zola");
+  await call("POST", `booking/${b.code}/cancel`, {}); expect((await scan({ code: b.code })).d.error).toContain("cancelled");
 });
 test("demo requests reach the owner only", async () => { expect((await call("POST", "lead", { restaurant: "X", name: "Y" })).s).toBe(400); expect((await call("POST", "lead", { restaurant: "Café <b>", name: "Y", phone: "0820000000", source: "tiktok" })).s).toBe(200); expect((await call("GET", "owner/leads")).s).toBe(401); const l = (await call("GET", "owner/leads", undefined, "owner")).d; expect(l[0].source).toBe("tiktok"); await call("POST", "owner/leads", { id: l[0].id, remove: true }, "owner"); });
 test("resetting links cancels the old ones, and cross-site posts are refused", async () => {
