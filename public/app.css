@@ -70,3 +70,4 @@ dialog.pad{height:min(820px,calc(100% - 32px));max-height:none}dialog.pad .in{he
 .pins span{box-shadow:0 0 0 4px #ffffff26,0 6px 18px #0009}
 dialog.modal{border:1px solid color-mix(in srgb,var(--text) 13%,transparent)}
 @supports not (backdrop-filter:blur(1px)){.dock{background:color-mix(in srgb,var(--bg) 90%,transparent)}}
+.count{width:62px;height:44px;padding:0;border:0;background:none;color:inherit;text-align:center;font:24px var(--d)}

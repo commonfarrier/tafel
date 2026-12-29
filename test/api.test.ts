@@ -20,7 +20,7 @@ test("owner creates a restaurant, admin sets it up", async () => {
 });
 test("two people can't book the same table at once", async () => {
   const s = await call("GET", `r/${slug}/slots?date=${day}&party=5`); expect(s.d.slots.length).toBeGreaterThan(10);
-  const b = { date: day, time: "19:00", party: 5, name: "A", phone: "0820000000" }, rs = await Promise.all([1, 2, 3].map(() => call("POST", `r/${slug}/book`, b))); expect(rs.map((r) => r.s).sort()).toEqual([200, 409, 409]);
+  const big = (await call("GET", "r/" + slug)).d.layout.rooms[0].tables[0].id, b = { date: day, time: "19:00", party: 5, table: big, name: "A", phone: "0820000000" }, rs = await Promise.all([1, 2, 3].map(() => call("POST", `r/${slug}/book`, b))); expect(rs.map((r) => r.s).sort()).toEqual([200, 409, 409]);
   expect((await call("POST", `r/${slug}/book`, { ...b, time: "20:30" })).s).toBe(409); expect((await call("POST", `r/${slug}/book`, { ...b, time: "21:00" })).s).toBe(200);
   const code = rs.find((r) => r.s === 200)!.d.code; expect((await call("POST", `booking/${code}/cancel`, {})).d.status).toBe("cancelled"); expect((await call("POST", `r/${slug}/book`, b)).s).toBe(200);
 });
@@ -77,6 +77,10 @@ test("a scanned code is checked before anyone is seated", async () => {
   const b = await book(day, "20:00"); expect((await scan({ code: b.code }, "")).s).toBe(401); expect((await scan({ code: "made-up" })).s).toBe(404); const later = await scan({ code: b.code }); expect(later.s).toBe(409); expect(later.d.error).toContain("not today");
   await enter("other", (await call("GET", "admin/marula", undefined, "owner")).d.links.staff); const wrong = await scan({ code: b.code }, "other", "marula"); expect(wrong.s).toBe(409); expect(wrong.d.error).toContain("different restaurant"); expect(wrong.d.error).not.toContain("Zola");
   await call("POST", `booking/${b.code}/cancel`, {}); expect((await scan({ code: b.code })).d.error).toContain("cancelled");
+});
+test("a group of any size can book any free table", async () => {
+  const id = (await call("GET", "r/" + slug)).d.layout.rooms[0].tables[1].id, make = (party: any) => call("POST", `r/${slug}/book`, { date: day, time: "11:00", party, table: id, name: "Reunion", phone: "0820000000" });
+  for (const bad of [0, -2, "x", 1e6]) expect((await make(bad)).s).toBe(400); const b = await make(45); expect(b.s).toBe(200); expect(b.d.t).toBe(id); expect(b.d.party).toBe(45);
 });
 test("demo requests reach the owner only", async () => { expect((await call("POST", "lead", { restaurant: "X", name: "Y" })).s).toBe(400); expect((await call("POST", "lead", { restaurant: "Café <b>", name: "Y", phone: "0820000000", source: "tiktok" })).s).toBe(200); expect((await call("GET", "owner/leads")).s).toBe(401); const l = (await call("GET", "owner/leads", undefined, "owner")).d; expect(l[0].source).toBe("tiktok"); await call("POST", "owner/leads", { id: l[0].id, remove: true }, "owner"); });
 test("resetting links cancels the old ones, and cross-site posts are refused", async () => {

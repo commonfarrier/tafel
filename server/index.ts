@@ -73,10 +73,11 @@ async function openVisit(rid: number, tid: number, booking: number | null = null
   return (await sql`insert into visits (restaurant_id, table_id, booking_id, via, code) values (${rid}, ${tid}, ${booking}, ${via}, ${joinCode()}) on conflict (restaurant_id, table_id) where closed_at is null do nothing returning *`)[0]
     ?? (await sql`select * from visits where restaurant_id = ${rid} and table_id = ${tid} and closed_at is null`)[0];
 }
+/** Every table that is free then, best fit first. A bigger group can still take a smaller table: the restaurant arranges the seating. */
 async function freeTables(r: Row, party: number, from: Date, to: Date, tx: any = sql) {
   const taken = new Set((await tx`select table_id from bookings where restaurant_id = ${r.id} and status in ('booked','seated') and starts_at < ${to} and ends_at > ${from}`).map((b: Row) => b.table_id));
   if (from.getTime() < Date.now() + 60 * 60e3) for (const v of await tx`select table_id from visits where restaurant_id = ${r.id} and closed_at is null`) taken.add(v.table_id);
-  return tablesOf(r.layout).filter((t: any) => t.seats >= party && !taken.has(t.id)).sort((a: any, b: any) => a.seats - b.seats);
+  return tablesOf(r.layout).filter((t: any) => !taken.has(t.id)).sort((a: any, b: any) => { const x = a.seats >= party, y = b.seats >= party; return x !== y ? (x ? -1 : 1) : x ? a.seats - b.seats : b.seats - a.seats; });
 }
 const roomId = (c: Ctx) => Math.min(99, Math.max(1, Math.floor(Number(c.url.searchParams.get("room"))) || 1));
 const code = () => crypto.getRandomValues(new Uint8Array(9)).toBase64({ alphabet: "base64url" });
@@ -109,13 +110,13 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
   "GET restaurants": async () => (await sql`select * from restaurants where live order by demo, id desc limit 200`).map((r: Row) => ({ slug: r.slug, demo: r.demo, name: r.profile.name, line: r.profile.line, address: r.profile.address, colors: r.layout.rooms[0].colors, layout: r.layout, seats: tablesOf(r.layout).reduce((a: number, t: any) => a + t.seats, 0) })),
   "GET r/*": async (c) => { const r = await bySlug(c.p[1]); if (!r.live && !isOwner(c) && c.passes.admin?.rid !== r.id) throw new Bad("This restaurant isn't open to visitors yet.", 404); return { ...publicInfo(r), now: await occupancy(r) }; },
   "GET r/*/slots": async (c) => {
-    const r = await bySlug(c.p[1]), party = Math.max(1, Math.min(12, Number(c.url.searchParams.get("party")) || 2)), slots = slotTimes(r.profile, c.url.searchParams.get("date") ?? ""), out = [];
-    for (const s of slots) out.push({ time: s.time, tables: (await freeTables(r, party, s.at, new Date(s.at.getTime() + r.profile.stay * 60e3))).map((t: any) => t.id) });
+    const r = await bySlug(c.p[1]), slots = slotTimes(r.profile, c.url.searchParams.get("date") ?? ""), out = [];
+    for (const s of slots) out.push({ time: s.time, tables: (await freeTables(r, 1, s.at, new Date(s.at.getTime() + r.profile.stay * 60e3))).map((t: any) => t.id) });
     return { slots: out, today: localDate(Date.now(), r.profile.tz) };
   },
   "POST r/*/book": async (c) => {
     limit("book" + c.ip, 8, 36e5); const r = await bySlug(c.p[1]), b = c.body ?? {}; if (!r.live || !r.profile.bookings) throw new Bad("This restaurant isn't taking bookings here.");
-    const name = cleanText(b.name, 60), phone = cleanText(b.phone, 30), party = Math.floor(Number(b.party)); if (!name) throw new Bad("Add the name for the booking."); if (phone.replace(/\D/g, "").length < 7) throw new Bad("Add a phone number the restaurant can reach you on."); if (!(party >= 1 && party <= 12)) throw new Bad("How many people are coming?");
+    const name = cleanText(b.name, 60), phone = cleanText(b.phone, 30), party = Math.floor(Number(b.party)); if (!name) throw new Bad("Add the name for the booking."); if (phone.replace(/\D/g, "").length < 7) throw new Bad("Add a phone number the restaurant can reach you on."); if (!(party >= 1 && party <= 9999)) throw new Bad("How many people are coming?");
     const slot = slotTimes(r.profile, String(b.date)).find((s) => s.time === b.time); if (!slot) throw new Bad("That time isn't available. Pick another one.");
     if (slot.at.getTime() > Date.now() + 120 * 864e5) throw new Bad("Bookings open 120 days ahead.");
     const end = new Date(slot.at.getTime() + r.profile.stay * 60e3);
