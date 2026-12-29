@@ -36,6 +36,7 @@ export async function migrate() {
   create table if not exists pushes (booking_id int not null references bookings on delete cascade, endpoint text not null, p256dh text not null, auth text not null, primary key (booking_id, endpoint));
   alter table visits add column if not exists via text not null default 'tablet';
   alter table visits add column if not exists code text not null default '';
+  alter table bookings add column if not exists extra jsonb not null default '[]';
   alter table orders add column if not exists placed_by text not null default '';
   update restaurants set layout = jsonb_build_object('rooms', jsonb_build_array('{"id": 1, "name": "Main room"}'::jsonb || layout)) where layout->'rooms' is null;
   alter table photos add column if not exists room_id int not null default 1;

@@ -54,7 +54,10 @@ export function arrived({ title, lines = [], note = "", buttons = [["Done", ""]]
   return new Promise((done) => { const end = (v) => { clearTimeout(t); el.classList.add("off"); setTimeout(() => el.remove(), 400); done(v); }, t = ms ? setTimeout(() => end(""), ms) : 0; el.onclick = (e) => { const b = e.target.closest("button"); if (b) end(b.dataset.v); }; });
 }
 /** What staff need to know when a group is bigger than its table. */
-export const extraSeats = (L, b) => { const t = tablesOf(L).find((t) => t.id === b.t), n = t ? b.party - t.seats : 0; return n > 0 ? `Add ${n} ${n === 1 ? "seat" : "seats"}: this table has ${t.seats}.` : ""; };
+export const extraSeats = (L, b) => { const n = seatsOf(L, b), k = b.party - n, many = b.x?.length; return k > 0 ? `Add ${k} ${k === 1 ? "seat" : "seats"}: ${many ? "these tables have" : "this table has"} ${n}.` : ""; };
+export const seatsOf = (L, b) => tablesOf(L).filter((t) => t.id === b.t || b.x?.includes(t.id)).reduce((a, t) => a + t.seats, 0);
+/** "Table 2", or "Tables 2, 3 and 4" once staff have added more to a booking. */
+export const tableList = (L, b) => { const ids = [b.t, ...(b.x ?? [])], at = roomAt(L, b.t), same = ids.every((id) => roomAt(L, id) === at), n = ids.map((id) => (same && ids.length > 1 ? tablesOf(L).find((t) => t.id === id)?.name ?? id : tableName(L, id))), last = n.pop(); return n.length ? `Tables ${n.join(", ")} and ${last}${same && L.rooms.length > 1 ? ` (${L.rooms[at].name})` : ""}` : `Table ${last}`; };
 export const people = (n) => `${n} ${n === 1 ? "person" : "people"}`;
 export function sheet(content, { label = "Details", cls = "" } = {}) { const d = make(html`<dialog class="modal ${cls}" aria-label="${label}"><button class="x" data-close aria-label="Close">${icon("x")}</button><div class="in"></div></dialog>`); put($(".in", d), content); document.body.append(d); d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-close]")) d.close(); }); d.addEventListener("close", () => d.remove()); d.showModal(); return d; }
 export async function stayAwake() { const f = async () => { try { await navigator.wakeLock?.request("screen"); } catch {} }; f(); document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && f()); }

@@ -10,6 +10,8 @@ A restaurant has one or more rooms (`layout.rooms`). Table ids are unique across
 
 A booking gets a QR code that opens `/booking/:code`. The guest can have it sent as a phone notification (Web Push, `server/push.ts`; keys are made on first start and kept in the database) or save it as a picture. Staff scan it from the waiter screen: `POST service/:name/scan` checks that it is real, for this restaurant and for now, seats the party and tells the guest. iPhones allow notifications only from a page on the Home Screen.
 
+A party of any size can book any free table. For a big group, staff open the booking and choose **Add tables**: those tables (`bookings.extra`) can't be booked or used by anyone else until the group's bill is closed or the booking is cancelled.
+
 ## Run
 Needs Bun and Postgres. No packages to install.
 

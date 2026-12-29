@@ -49,15 +49,17 @@ const changed = (rid: number, what = "service") => { server.publish("r" + rid, w
 
 /* ---- views ---- */
 const publicInfo = (r: Row) => ({ slug: r.slug, demo: r.demo, live: r.live, profile: r.profile, layout: r.layout, menu: r.menu });
+/** Tables with guests now, including the ones pushed together for a group that has arrived. */
+const inUse = async (rid: number, tx: any = sql) => new Set<number>((await tx`select v.table_id, b.extra from visits v left join bookings b on b.id = v.booking_id where v.restaurant_id = ${rid} and v.closed_at is null`).flatMap((v: Row) => [v.table_id, ...(v.extra ?? [])]));
 async function occupancy(r: Row) {
-  const open = await sql`select table_id from visits where restaurant_id = ${r.id} and closed_at is null`;
-  const soon = await sql`select table_id, min(starts_at) as at from bookings where restaurant_id = ${r.id} and status = 'booked' and starts_at < now() + interval '90 minutes' and ends_at > now() group by table_id`;
-  return Object.fromEntries(tablesOf(r.layout).map((t: any) => [t.id, open.some((o: Row) => o.table_id === t.id) ? { s: "busy" } : ((b) => (b ? { s: "soon", at: ts(b.at) } : { s: "free" }))(soon.find((o: Row) => o.table_id === t.id))]));
+  const open = await inUse(r.id);
+  const soon = (await sql`select table_id, extra, starts_at as at from bookings where restaurant_id = ${r.id} and status = 'booked' and starts_at < now() + interval '90 minutes' and ends_at > now() order by starts_at`).flatMap((b: Row) => [b.table_id, ...b.extra].map((table_id) => ({ table_id, at: b.at })));
+  return Object.fromEntries(tablesOf(r.layout).map((t: any) => [t.id, open.has(t.id) ? { s: "busy" } : ((b) => (b ? { s: "soon", at: ts(b.at) } : { s: "free" }))(soon.find((o: Row) => o.table_id === t.id))]));
 }
 const orderOut = (o: Row) => ({ id: o.id, v: o.visit_id, t: o.table_id, items: o.items, total: +o.total, note: o.note, s: o.status, at: ts(o.at), okAt: ts(o.ok_at), okBy: o.ok_by, readyAt: ts(o.ready_at), doneAt: ts(o.done_at), dBy: o.done_by, checkAt: ts(o.check_at), cBy: o.check_by, from: o.placed_by });
 const visitOut = (v: Row) => ({ id: v.id, t: v.table_id, at: ts(v.opened_at), greeted: ts(v.greeted_at), gBy: v.greeted_by, sweet: ts(v.sweet_at), paidAt: ts(v.paid_at), paidHow: v.paid_how, paidBy: v.paid_by, rating: v.rating, closed: ts(v.closed_at), via: v.via, code: v.code });
 const callOut = (k: Row) => ({ id: k.id, v: k.visit_id, t: k.table_id, kind: k.kind, at: ts(k.at), doneAt: ts(k.done_at), by: k.done_by });
-const bookingOut = (b: Row) => ({ id: b.id, t: b.table_id, code: b.code, name: b.name, phone: b.phone, party: b.party, note: b.note, at: ts(b.starts_at), until: ts(b.ends_at), status: b.status });
+const bookingOut = (b: Row) => ({ id: b.id, t: b.table_id, code: b.code, name: b.name, phone: b.phone, party: b.party, note: b.note, x: b.extra, at: ts(b.starts_at), until: ts(b.ends_at), status: b.status });
 async function service(r: Row) {
   const visits = await sql`select * from visits where restaurant_id = ${r.id} and (closed_at is null or opened_at > now() - interval '16 hours') order by id`;
   const ids = visits.map((v: Row) => v.id), none = !ids.length;
@@ -74,11 +76,13 @@ async function openVisit(rid: number, tid: number, booking: number | null = null
     ?? (await sql`select * from visits where restaurant_id = ${rid} and table_id = ${tid} and closed_at is null`)[0];
 }
 /** Every table that is free then, best fit first. A bigger group can still take a smaller table: the restaurant arranges the seating. */
-async function freeTables(r: Row, party: number, from: Date, to: Date, tx: any = sql) {
-  const taken = new Set((await tx`select table_id from bookings where restaurant_id = ${r.id} and status in ('booked','seated') and starts_at < ${to} and ends_at > ${from}`).map((b: Row) => b.table_id));
-  if (from.getTime() < Date.now() + 60 * 60e3) for (const v of await tx`select table_id from visits where restaurant_id = ${r.id} and closed_at is null`) taken.add(v.table_id);
+async function freeTables(r: Row, party: number, from: Date, to: Date, tx: any = sql, but = 0) {
+  const taken = new Set<number>((await tx`select table_id, extra from bookings where restaurant_id = ${r.id} and id <> ${but} and status in ('booked','seated') and starts_at < ${to} and ends_at > ${from}`).flatMap((b: Row) => [b.table_id, ...b.extra]));
+  if (from.getTime() < Date.now() + 60 * 60e3) for (const t of await inUse(r.id, tx)) taken.add(t);
   return tablesOf(r.layout).filter((t: any) => !taken.has(t.id)).sort((a: any, b: any) => { const x = a.seats >= party, y = b.seats >= party; return x !== y ? (x ? -1 : 1) : x ? a.seats - b.seats : b.seats - a.seats; });
 }
+/** Tables staff can still add to a booking. A group that is already seated needs them from now, even if it is running late. */
+const spare = async (r: Row, b: Row, tx: any = sql) => { const seated = b.status === "seated", now = Date.now(); return (await freeTables(r, 1, seated ? new Date(now) : b.starts_at, seated ? new Date(Math.max(ts(b.ends_at), now + 36e5)) : b.ends_at, tx, b.id)).map((t: any) => t.id).filter((id: number) => id !== b.table_id && !b.extra.includes(id)); };
 const roomId = (c: Ctx) => Math.min(99, Math.max(1, Math.floor(Number(c.url.searchParams.get("room"))) || 1));
 const code = () => crypto.getRandomValues(new Uint8Array(9)).toBase64({ alphabet: "base64url" });
 const cookie = (kind: string, token: string, secure: boolean) => `k_${kind}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${kind === "table" ? 31536000 : 15552000}${secure ? "; Secure" : ""}`;
@@ -132,7 +136,8 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
     limit("here" + c.ip, 80, 36e5); const r = await bySlug(c.p[1]), t = tablesOf(r.layout).find((x: any) => x.id === Number(c.body?.table)); if (!r.live || !r.profile.walkins) throw new Bad("Ordering by phone is switched off here. Your waiter will take your order."); if (!t) throw new Bad("Tap the table you're sitting at.");
     await clearPaid(r.id, t.id); const v = (await sql`select * from visits where restaurant_id = ${r.id} and table_id = ${t.id} and closed_at is null`)[0];
     if (v) { limit("join" + v.id, 12, 6e5); if (!v.code || String(c.body?.code ?? "").trim() !== v.code) throw new Bad(c.body?.code ? "That code doesn't match this table. Check it with your friends or your waiter." : "This table is already in use. Add its 4-digit code to join.", 409); return letIn(c, v); }
-    const b = (await sql`select starts_at from bookings where restaurant_id = ${r.id} and table_id = ${t.id} and status = 'booked' and starts_at < now() + interval '45 minutes' and starts_at > now() - interval '30 minutes' limit 1`)[0];
+    const g = (await sql`select b.table_id from visits v join bookings b on b.id = v.booking_id where v.restaurant_id = ${r.id} and v.closed_at is null and b.extra @> to_jsonb(${t.id}::int) limit 1`)[0]; if (g) throw new Bad(`Table ${tableName(r.layout, t.id)} is joined to table ${tableName(r.layout, g.table_id)} for a group. If you're with them, choose table ${tableName(r.layout, g.table_id)}.`, 409);
+    const b = (await sql`select starts_at from bookings where restaurant_id = ${r.id} and (table_id = ${t.id} or extra @> to_jsonb(${t.id}::int)) and status = 'booked' and starts_at < now() + interval '45 minutes' and starts_at > now() - interval '30 minutes' limit 1`)[0];
     if (b) throw new Bad(`Table ${tableName(r.layout, t.id)} is booked for ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: r.profile.tz }).format(b.starts_at)}. If that's you, check in from your booking page. If not, choose another table.`, 409);
     const n = await openVisit(r.id, t.id, null, "web"); if (n.via !== "web") throw new Bad("This table was just taken. Add its 4-digit code to join.", 409); changed(r.id); return letIn(c, n);
   },
@@ -161,7 +166,7 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
   "GET table": async (c) => {
     const { r, table } = await asTable(c), v = (await sql`select * from visits where restaurant_id = ${r.id} and table_id = ${table.id} and closed_at is null`)[0];
     const [orders, calls] = v ? await Promise.all([sql`select * from orders where visit_id = ${v.id} order by id`, sql`select * from calls where visit_id = ${v.id} order by id`]) : [[], []];
-    const next = (await sql`select starts_at from bookings where restaurant_id = ${r.id} and table_id = ${table.id} and status = 'booked' and starts_at between now() - interval '30 minutes' and now() + interval '3 hours' order by starts_at limit 1`)[0];
+    const next = (await sql`select starts_at from bookings where restaurant_id = ${r.id} and (table_id = ${table.id} or extra @> to_jsonb(${table.id}::int)) and status = 'booked' and starts_at between now() - interval '30 minutes' and now() + interval '3 hours' order by starts_at limit 1`)[0];
     return { ...publicInfo(r), rid: r.id, table: table.id, visit: v ? visitOut(v) : null, orders: orders.map(orderOut), calls: calls.map(callOut), next: ts(next?.starts_at) };
   },
   "POST table/start": async (c) => { const { r, table } = await asTable(c); await clearPaid(r.id, table.id, 0); await openVisit(r.id, table.id); changed(r.id); return { ok: true }; },
@@ -200,12 +205,21 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
         return sql`insert into orders (visit_id, restaurant_id, table_id, items, total, note, client_id, status, ok_at, ok_by, placed_by) values (${v.id}, ${R}, ${id}, ${o.items}, ${o.total}, ${cleanText(c.body?.note, 300)}, ${`${v.id}:${cid}`}, 'cook', now(), ${by}, ${by}) on conflict (client_id) do update set client_id = excluded.client_id returning id`;
       },
       arrive: async () => [await seatBooking(r, one(await sql`select * from bookings where id = ${id} and restaurant_id = ${R} and status = 'booked'`))],
+      /* a group that needs more than one table: the extra ones can't be booked or used by anyone else for that time */
+      hold: () => sql.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(${R})`; const b = (await tx`select * from bookings where id = ${id} and restaurant_id = ${R} and status in ('booked','seated')`)[0]; if (!b) throw new Bad("This booking is no longer open.", 409);
+        const want = [...new Set((Array.isArray(c.body?.tables) ? c.body.tables : []).map(Number))].filter((t) => t !== b.table_id) as number[], all = tablesOf(r.layout).map((t: any) => t.id), free = await spare(r, b, tx);
+        for (const t of want) { if (!all.includes(t)) throw new Bad("No such table."); if (!b.extra.includes(t) && !free.includes(t)) throw new Bad(`Table ${tableName(r.layout, t)} has just been taken.`, 409); }
+        return tx`update bookings set extra = ${want}::jsonb where id = ${id} returning id`;
+      }),
       noshow: () => sql`update bookings set status = 'noshow' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning id`,
       cancel: async () => { const rows = await sql`update bookings set status = 'cancelled' where id = ${id} and restaurant_id = ${R} and status = 'booked' returning *`; if (rows[0]) tell(rows[0]).catch((e) => console.error("tell", e?.message)); return rows; },
       off: async () => { const menu = r.menu.map((k: any) => ({ ...k, items: k.items.map((d: any) => (d.id === c.body?.dish ? { ...d, off: !!c.body?.off } : d)) })); return sql`update restaurants set menu = ${menu} where id = ${R} returning id`; },
     };
     if (!Object.hasOwn(acts, type)) throw new Bad("Unknown action."); one(await acts[type]()); changed(R, type === "off" ? "setup" : "service"); return { ok: true };
   },
+
+  "GET service/*/hold": async (c) => { const r = await asStaff(c), b = (await sql`select * from bookings where id = ${Number(c.url.searchParams.get("id")) || 0} and restaurant_id = ${r.id} and status in ('booked','seated')`)[0]; if (!b) throw new Bad("This booking is no longer open.", 404); return { booking: bookingOut(b), free: await spare(r, b) }; },
 
   /* a guest's QR code, checked by anyone with the staff link: is it real, is it ours, is it for now? */
   "POST service/*/scan": async (c) => {
@@ -223,7 +237,7 @@ const routes: Record<string, (c: Ctx) => Promise<any>> = {
   "PUT admin/*": async (c) => {
     const r = await asAdmin(c), b = c.body ?? {}, layout = b.layout ? cleanLayout(b.layout) : r.layout, menu = b.menu ? cleanMenu(b.menu) : r.menu, profile = b.profile ? cleanProfile(b.profile) : r.profile, live = typeof b.live === "boolean" ? b.live : r.live;
     if (b.layout) { const keep = new Set(tablesOf(layout).map((t: any) => t.id)), gone = tablesOf(r.layout).filter((t: any) => !keep.has(t.id)).map((t: any) => t.id);
-      if (gone.length) { const used = await sql`select table_id from visits where restaurant_id = ${r.id} and closed_at is null and table_id in ${sql(gone)} union select table_id from bookings where restaurant_id = ${r.id} and status = 'booked' and ends_at > now() and table_id in ${sql(gone)}`; if (used.length) throw new Bad(`Table ${tableName(r.layout, used[0].table_id)} has guests or a booking, so it can't be removed yet.`, 409); } }
+      if (gone.length) { const used = await sql`select table_id from visits where restaurant_id = ${r.id} and closed_at is null and table_id in ${sql(gone)} union select table_id from bookings where restaurant_id = ${r.id} and status = 'booked' and ends_at > now() and table_id in ${sql(gone)} union select x::int from bookings, jsonb_array_elements_text(extra) x where restaurant_id = ${r.id} and status in ('booked','seated') and ends_at > now() and x::int in ${sql(gone)}`; if (used.length) throw new Bad(`Table ${tableName(r.layout, used[0].table_id)} has guests or a booking, so it can't be removed yet.`, 409); } }
     const n = (await sql`update restaurants set layout = ${layout}, menu = ${menu}, profile = ${profile}, live = ${live} where id = ${r.id} returning *`)[0]; changed(r.id, "setup"); return { ...publicInfo(n), links: await links(n) };
   },
   "POST admin/*/photo": async (c) => {
